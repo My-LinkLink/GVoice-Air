@@ -26,7 +26,7 @@ public final class ChangelogRegistry {
 
     private static final List<Release> RELEASES = Arrays.asList(
             new Release(
-                    "v2.0.1", "兼容性测试版", "录屏启动保护",
+                    "v2.0.1", "最新正式版", "录屏启动保护",
                     Arrays.asList("录屏窗口优先于语音与圈选匹配，录屏启动时取消待执行的助手转接，避免误返回。")),
             new Release(
                     "v2.0.0", "正式版",
