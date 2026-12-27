@@ -23,7 +23,10 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import com.gvoice.air.core.LogStore;
 import com.gvoice.air.core.OemProfileRegistry;
+import com.gvoice.air.core.OriginOsGuard;
+import com.gvoice.air.core.OriginOsGuard.Panel;
 import com.gvoice.air.core.Prefs;
+import com.gvoice.air.core.Prefs.RuleType;
 import com.gvoice.air.core.RootBridge;
 import com.gvoice.air.core.ShizukuBridge;
 import com.gvoice.air.engine.AiTargetCatalog;
@@ -89,10 +92,11 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
     private boolean screenReceiverRegistered = false;
     private Runnable pendingInterceptLaunchTask = null;
     private boolean pendingTrailingWindowScan = false;
+    private int pendingChangedWindowId = -1;
     private final Runnable trailingWindowScanTask = () -> {
         pendingTrailingWindowScan = false;
         if (running) {
-            handleInteractiveWindowsScan(false);
+            handleInteractiveWindowsScan(false, pendingChangedWindowId);
         }
     };
     private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
@@ -494,11 +498,21 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         // 浮层语音窗口变化（语音唤醒“小V/小爱/小布/YOYO/小艺”时常以悬浮语音窗弹出，不触发全屏 WindowStateChanged）
         if (evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             boolean pureRemoval = false;
+            int changedId = event.getWindowId();
             if (Build.VERSION.SDK_INT >= 28) {
                 int ch = event.getWindowChanges();
                 pureRemoval = (ch != 0) && ((ch & ~AccessibilityEvent.WINDOWS_CHANGE_REMOVED) == 0);
+                if (pureRemoval && changedId >= 0 && changedId == lastInterceptedWinId
+                        && OemProfileRegistry.detectCached(this).checkOriginOsPanel) {
+                    lastInterceptedWinId = -1;
+                    lastInterceptedWinPkg = "";
+                }
+                // 失焦或层级变化也会带窗口 ID，不能当作新弹出的非焦点语音条。
+                if ((ch & (AccessibilityEvent.WINDOWS_CHANGE_ADDED | AccessibilityEvent.WINDOWS_CHANGE_BOUNDS)) == 0) {
+                    changedId = -1;
+                }
             }
-            handleInteractiveWindowsScan(pureRemoval);
+            handleInteractiveWindowsScan(pureRemoval, changedId);
             return;
         }
 
@@ -530,9 +544,17 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             return;
         }
 
+        if (oem.checkOriginOsPanel) {
+            if (OriginOsGuard.isSystemComponent(pkg)) return;
+            if (oem.officialAssistantPkgs.contains(pkg)) {
+                handleOriginOsPanel(pkg, cls, event.getWindowId(), null, true);
+                return;
+            }
+        }
+
         // 捕捉模式：记录官方助手或国产圈选弹窗包名
         if (isCapturing()) {
-            if (!isIgnoredCapturePackage(pkg)) {
+            if (Prefs.canAddPackage(this, pkg)) {
                 recordCapturedPackage(pkg, cls);
             }
             return;
@@ -548,8 +570,16 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             try {
                 if (needNodeInspect) {
                     activeRoot = getRootInActiveWindow();
+                    if (oem.checkOriginOsPanel && activeRoot != null && !OriginOsGuard.matchesRoot(
+                            pkg, event.getWindowId(), activeRoot.getPackageName(), activeRoot.getWindowId())) {
+                        recycleQuietly(activeRoot);
+                        activeRoot = null;
+                    }
                 }
-                if (tryInterceptDomesticCircleToGoogle(pkg, clsLow, activeRoot, "窗口触发")) {
+                if (oem.allCircleInterceptPackages(this).contains(pkg)
+                        || isLikelyDomesticCircleWindow(oem.romFamily, pkg, clsLow, activeRoot)) {
+                    // 已识别的圈选窗口即使被用户停用，也不能回落到同包的语音规则。
+                    interceptMatchedCircle(pkg, clsLow, "窗口触发");
                     return;
                 }
             } finally {
@@ -604,10 +634,11 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
 
     private void cancelTrailingWindowScan() {
         pendingTrailingWindowScan = false;
+        pendingChangedWindowId = -1;
         handler.removeCallbacks(trailingWindowScanTask);
     }
 
-    private void handleInteractiveWindowsScan(boolean pureRemoval) {
+    private void handleInteractiveWindowsScan(boolean pureRemoval, int changedWindowId) {
         boolean capturing = isCapturing();
         if (!capturing && isScreenOffOrJustLocked()) {
             cancelTrailingWindowScan();
@@ -619,6 +650,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         if (elapsed < WINDOW_SCAN_MIN_INTERVAL_MS) {
             // Leading + Trailing 防漏扫：冷却期内新到达的浮层事件不直接丢弃，挂一次合并尾随补扫，
             // 彻底消除「边缘流光先触发 -> 50ms 后语音底栏滑出被节流丢弃 -> 干等 500ms 动画播完才拦截」问题。
+            if (changedWindowId >= 0) pendingChangedWindowId = changedWindowId;
             if (!pureRemoval && !pendingTrailingWindowScan) {
                 pendingTrailingWindowScan = true;
                 long delay = Math.max(16L, WINDOW_SCAN_MIN_INTERVAL_MS - elapsed);
@@ -697,6 +729,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
                 continue;
             }
             // 前置过滤 0x0 隐藏窗、极小像素条与左右侧细长手势返回边缘窗（保留底部刚滑出的语音条，实现首帧抢拦）
+            winBounds.setEmpty();
             try {
                 win.getBoundsInScreen(winBounds);
                 if (winBounds.width() <= 0 || winBounds.height() < 16) {
@@ -727,14 +760,25 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
                     continue;
                 }
                 if (getPackageName().equals(winPkg) || isSystemSettingsPackage(winPkg)) continue;
+                if (oem.checkOriginOsPanel && OriginOsGuard.isSystemComponent(winPkg)) continue;
+
+                if (oem.checkOriginOsPanel && oem.officialAssistantPkgs.contains(winPkg)) {
+                    // 不要把切换其他应用时扫到的后台小 V 残窗当成新唤醒。非焦点底栏可凭自身窗口事件命中。
+                    boolean foreground = win.isActive() || win.isFocused();
+                    if (!foreground && (winId < 0 || winId != changedWindowId || !root.isVisibleToUser())) continue;
+                    if (!winBounds.intersect(0, 0, screenW, screenH) || winBounds.height() < 16) continue;
+                    boolean circleSized = winBounds.width() >= screenW * 0.25f && winBounds.height() >= screenH * 0.12f;
+                    if (handleOriginOsPanel(winPkg, winTitle, winId, root, circleSized)) return;
+                    continue;
+                }
 
                 if (capturing) {
-                    if (!isIgnoredCapturePackage(winPkg)
+                    if (Prefs.canAddPackage(this, winPkg)
                             && (voiceTargets.contains(winPkg)
                             || circleTargets.contains(winPkg)
                             || wType == AccessibilityWindowInfo.TYPE_SYSTEM
                             || win.isActive()
-                            || isLikelyOfficialAssistantWindow(oem.romFamily, winPkg, winTitle)
+                            || isLikelyOfficialAssistantWindow(oem, winPkg, winTitle)
                             || isLikelyDomesticCircleWindow(oem.romFamily, winPkg, winTitle, root))) {
                         recordCapturedPackage(winPkg, winTitle.isEmpty() ? "overlay" : winTitle);
                         return;
@@ -748,16 +792,17 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
                         && winBounds.height() >= screenH * 0.12f
                         && (circleTargets.contains(winPkg)
                         || isLikelyDomesticCircleWindow(oem.romFamily, winPkg, winTitle, root))) {
-                    if (tryInterceptDomesticCircleToGoogle(winPkg, winTitle, root, "圈选浮层")) {
+                    if (interceptMatchedCircle(winPkg, winTitle, "圈选浮层")) {
                         lastInterceptedWinId = winId;
                         lastInterceptedWinPkg = winPkg;
                         return;
                     }
+                    continue;
                 }
 
                 if (voiceInterceptOn
                         && (voiceTargets.contains(winPkg)
-                        || isLikelyOfficialAssistantWindow(oem.romFamily, winPkg, winTitle))) {
+                        || isLikelyOfficialAssistantWindow(oem, winPkg, winTitle))) {
                     if (tryInterceptDomesticAssistant(winPkg, winTitle, "语音浮层")) {
                         lastInterceptedWinId = winId;
                         lastInterceptedWinPkg = winPkg;
@@ -768,6 +813,62 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             } finally {
                 recycleQuietly(root);
             }
+        }
+    }
+
+    /**
+     * 小 V 的设置、桌面卡片和语音/圈搜面板共用包名。捕捉、窗口事件、浮层扫描均先核对面板，
+     * 避免旧自定义名单绕过判断。未识别时等待后续窗口事件，不退窗、不抢麦、不计入熔断。
+     */
+    private boolean handleOriginOsPanel(String pkg, String window, int id,
+                                        AccessibilityNodeInfo overlayRoot, boolean circleSized) {
+        boolean overlay = overlayRoot != null;
+        boolean capturing = isCapturing();
+        if (!capturing) {
+            if (skipAssistantIntercept(pkg, window) || isScreenOffOrJustLocked()) return false;
+            if (id >= 0 && id == lastInterceptedWinId && pkg.equals(lastInterceptedWinPkg)) return false;
+            if (SystemClock.uptimeMillis() - lastInterceptAtMs < INTERCEPT_COOLDOWN_MS) return false;
+            if (overlay && !Prefs.isInterceptOverlayScanEnabled(this)) return false;
+        }
+        boolean voiceOn = capturing || Prefs.isInterceptOfficialEnabled(this);
+        boolean circleOn = circleSized && (capturing || (Prefs.isInterceptCircleToGoogleEnabled(this)
+                && Prefs.isGoogleTarget(Prefs.getInterceptReplaceTarget(this))));
+        if (!voiceOn && !circleOn) return false;
+
+        String name = window.toLowerCase(Locale.ROOT);
+        Panel panel = OriginOsGuard.classifyWindow(name, isLikelyDomesticCircleWindow("OriginOS", pkg, name, null));
+        if (panel == Panel.IGNORE) return false;
+        AccessibilityNodeInfo root = overlay ? overlayRoot : getRootInActiveWindow();
+        try {
+            // 迟到的窗口事件可能对应已经退出的面板，即使类名吻合也必须验证窗口归属。
+            if (root == null || !OriginOsGuard.matchesRoot(pkg, id, root.getPackageName(), root.getWindowId())) {
+                return false;
+            }
+            if (panel == Panel.CHECK_CONTENT) {
+                for (AccessibilityNodeInfo n : collectVisibleNodes(root, 32)) {
+                    if (OriginOsGuard.isCirclePrompt(buildNodeMetaLower(n))) {
+                        panel = Panel.CIRCLE;
+                        break;
+                    }
+                    if (OriginOsGuard.isListeningPrompt(n.getText())
+                            || OriginOsGuard.isListeningPrompt(n.getContentDescription())) panel = Panel.VOICE;
+                }
+            }
+            if (!(panel == Panel.CIRCLE && circleOn) && !(panel == Panel.VOICE && voiceOn)) return false;
+            if (capturing) {
+                recordCapturedPackage(pkg, window);
+                return true;
+            }
+            boolean intercepted = panel == Panel.CIRCLE
+                    ? interceptMatchedCircle(pkg, name, overlay ? "圈选浮层" : "窗口触发")
+                    : tryInterceptDomesticAssistant(pkg, name, overlay ? "语音浮层" : "窗口触发");
+            if (intercepted && id >= 0 && Prefs.isInterceptOverlayScanEnabled(this)) {
+                lastInterceptedWinId = id;
+                lastInterceptedWinPkg = pkg;
+            }
+            return intercepted;
+        } finally {
+            if (!overlay) recycleQuietly(root);
         }
     }
 
@@ -809,9 +910,9 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    private boolean tryInterceptDomesticCircleToGoogle(String pkg, String clsLow,
-                                                       AccessibilityNodeInfo rootNode, String triggerSource) {
+    private boolean interceptMatchedCircle(String pkg, String clsLow, String triggerSource) {
         if (skipAssistantIntercept(pkg, clsLow) || clsLow.contains("recordservice")) return false;
+        if (RuleType.CIRCLE.isDisabled(this, pkg)) return false;
         if (!Prefs.isInterceptCircleToGoogleEnabled(this)) return false;
         if (!Prefs.isGoogleTarget(Prefs.getInterceptReplaceTarget(this))) return false;
         if (isScreenOffOrJustLocked()) return false;
@@ -823,10 +924,6 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         if (isInterceptCircuitMuted(pkg)) return false;
 
         OemProfileRegistry.OemProfile oem = OemProfileRegistry.detectCached(this);
-        Set<String> circleTargets = oem.allCircleInterceptPackages(this);
-        boolean matched = circleTargets.contains(pkg)
-                || isLikelyDomesticCircleWindow(oem.romFamily, pkg, clsLow, rootNode);
-        if (!matched) return false;
         if (recordAndCheckCircuitBreaker(pkg)) return false;
 
         lastInterceptAtMs = now;
@@ -937,8 +1034,8 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
 
         OemProfileRegistry.OemProfile oem = OemProfileRegistry.detectCached(this);
         Set<String> targets = oem.allInterceptPackages(this);
-        boolean matched = targets.contains(pkg) || isLikelyOfficialAssistantWindow(oem.romFamily, pkg, clsLow);
-        if (!matched) return false;
+        boolean matched = targets.contains(pkg) || isLikelyOfficialAssistantWindow(oem, pkg, clsLow);
+        if (!matched || RuleType.VOICE.isDisabled(this, pkg)) return false;
         if (recordAndCheckCircuitBreaker(pkg)) return false;
 
         String replaceTargetId = Prefs.getInterceptReplaceTarget(this);
@@ -1261,7 +1358,9 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
                 || low.equals("com.coloros.settings");
     }
 
-    private boolean isLikelyOfficialAssistantWindow(String romFamily, String pkg, String clsLow) {
+    private boolean isLikelyOfficialAssistantWindow(OemProfileRegistry.OemProfile oem, String pkg, String clsLow) {
+        if (oem.checkOriginOsPanel) return false; // 禁止用 ai.* / voicewakeup 关键词绕过面板核验
+        String romFamily = oem.romFamily;
         if ("OriginOS".equals(romFamily) || "FuntouchOS".equals(romFamily)) {
             if ((pkg.startsWith("com.vivo.ai.") || pkg.contains("voicewakeup"))
                     && (clsLow.contains("agent") || clsLow.contains("voice") || clsLow.contains("copilot") || clsLow.contains("assist") || pkg.contains("voicewakeup"))) {
@@ -1286,17 +1385,6 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             return true;
         }
         return false;
-    }
-
-    private boolean isIgnoredCapturePackage(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return true;
-        if (getPackageName().equals(pkg) || isSystemSettingsPackage(pkg)) return true;
-        String low = pkg.toLowerCase(Locale.ROOT);
-        return low.equals("com.android.systemui")
-                || low.contains("launcher")
-                || low.contains("inputmethod")
-                || low.contains("gboard")
-                || low.contains("keyboard");
     }
 
     private String detectConflictReason() {

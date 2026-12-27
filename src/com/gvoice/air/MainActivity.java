@@ -42,6 +42,7 @@ import com.gvoice.air.core.GVoiceApp;
 import com.gvoice.air.core.LogStore;
 import com.gvoice.air.core.OemProfileRegistry;
 import com.gvoice.air.core.Prefs;
+import com.gvoice.air.core.Prefs.RuleType;
 import com.gvoice.air.core.RootBridge;
 import com.gvoice.air.core.ShizukuBridge;
 import com.gvoice.air.core.UpdateChecker;
@@ -54,6 +55,7 @@ import com.gvoice.air.service.KeepAliveService;
 import com.gvoice.air.service.VolumeKeyAccessibilityService;
 import com.gvoice.air.ui.DonateSheet;
 import com.gvoice.air.ui.GlassUiKit;
+import com.gvoice.air.ui.InterceptRulesDialog;
 import com.gvoice.air.ui.UpdateDialog;
 import com.gvoice.air.ui.VectorIcons;
 import java.util.ArrayList;
@@ -118,7 +120,8 @@ public class MainActivity extends Activity implements LogStore.Listener {
 
     // 官方助手拦截卡片引用
 
-    private TextView interceptPkgsText;
+    private TextView btnVoiceRules;
+    private TextView btnCircleRules;
     private TextView captureStatusText;
     private TextView btnCaptureAdd;
     private TextView btnCaptureAddCircle;
@@ -1485,13 +1488,11 @@ public class MainActivity extends Activity implements LogStore.Listener {
                 Prefs.isInterceptForceStopWithShizuku(this),
                 v -> Prefs.setInterceptForceStopWithShizuku(this, v));
 
-        interceptPkgsText = new TextView(this);
-        interceptPkgsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        interceptPkgsText.setTextColor(theme.textSecondary);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = dp(8);
-        card.addView(interceptPkgsText, plp);
+        btnVoiceRules = makeGridActionButton("管理语音规则", false);
+        btnCircleRules = makeGridActionButton("管理圈选规则", false);
+        btnVoiceRules.setOnClickListener(v -> rulesDialog(RuleType.VOICE).show());
+        btnCircleRules.setOnClickListener(v -> rulesDialog(RuleType.CIRCLE).show());
+        addUniformButtonPair(card, btnVoiceRules, btnCircleRules, 10);
 
         captureStatusText = new TextView(this);
         captureStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -1534,29 +1535,15 @@ public class MainActivity extends Activity implements LogStore.Listener {
         btnCaptureAdd.setVisibility(View.GONE);
         LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
         b2.rightMargin = dp(8);
-        btnCaptureAdd.setOnClickListener(v -> {
-            String pkg = VolumeKeyAccessibilityService.getLastCapturedPkg();
-            if (!pkg.isEmpty()) {
-                Prefs.addCustomInterceptPackage(this, pkg);
-                LogStore.ok("已将 [" + pkg + "] 加入语音/官方助手拦截列表");
-                toast("已加入语音拦截: " + pkg);
-                refreshInterceptInfo();
-            }
-        });
+        btnCaptureAdd.setOnClickListener(v -> rulesDialog(RuleType.VOICE)
+                .toggleCaptured(VolumeKeyAccessibilityService.getLastCapturedPkg()));
         capActionRow.addView(btnCaptureAdd, b2);
 
         btnCaptureAddCircle = makeGridActionButton("加入圈选替换", false);
         btnCaptureAddCircle.setVisibility(View.GONE);
         LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        btnCaptureAddCircle.setOnClickListener(v -> {
-            String pkg = VolumeKeyAccessibilityService.getLastCapturedPkg();
-            if (!pkg.isEmpty()) {
-                Prefs.addCustomCirclePackage(this, pkg);
-                LogStore.ok("已将 [" + pkg + "] 加入国产圈选替换列表");
-                toast("已加入圈选替换: " + pkg);
-                refreshInterceptInfo();
-            }
-        });
+        btnCaptureAddCircle.setOnClickListener(v -> rulesDialog(RuleType.CIRCLE)
+                .toggleCaptured(VolumeKeyAccessibilityService.getLastCapturedPkg()));
         capActionRow.addView(btnCaptureAddCircle, b3);
     }
 
@@ -2686,25 +2673,16 @@ public class MainActivity extends Activity implements LogStore.Listener {
         });
     }
 
+    private InterceptRulesDialog rulesDialog(RuleType type) {
+        return new InterceptRulesDialog(this, theme, oemProfile, type, this::refreshInterceptInfo);
+    }
+
     private void refreshInterceptInfo() {
-        if (interceptPkgsText == null) return;
+        if (btnVoiceRules == null) return;
         Set<String> allVoice = oemProfile.allInterceptPackages(this);
         Set<String> allCircle = oemProfile.allCircleInterceptPackages(this);
-        StringBuilder sb = new StringBuilder("语音拦截包（" + oemProfile.romName + "）：");
-        int i = 0;
-        for (String p : allVoice) {
-            if (i++ > 0) sb.append(", ");
-            sb.append(p);
-        }
-        if (!allCircle.isEmpty()) {
-            sb.append("\n圈选替换包（").append(oemProfile.officialCircleName).append("）：");
-            int j = 0;
-            for (String p : allCircle) {
-                if (j++ > 0) sb.append(", ");
-                sb.append(p);
-            }
-        }
-        interceptPkgsText.setText(sb.toString());
+        btnVoiceRules.setText("管理语音规则 · " + allVoice.size());
+        btnCircleRules.setText("管理圈选规则 · " + allCircle.size());
 
         if (VolumeKeyAccessibilityService.isCapturing()) {
             captureStatusText.setVisibility(View.VISIBLE);
@@ -2717,10 +2695,10 @@ public class MainActivity extends Activity implements LogStore.Listener {
                 captureStatusText.setVisibility(View.VISIBLE);
                 String cls = VolumeKeyAccessibilityService.getLastCapturedClass();
                 captureStatusText.setText("✓ 刚捕捉到窗口：" + cap + (cls.isEmpty() ? "" : ("\n" + cls)));
-                btnCaptureAdd.setVisibility(allVoice.contains(cap) ? View.GONE : View.VISIBLE);
-                if (btnCaptureAddCircle != null) {
-                    btnCaptureAddCircle.setVisibility(allCircle.contains(cap) ? View.GONE : View.VISIBLE);
-                }
+                btnCaptureAdd.setVisibility(View.VISIBLE);
+                btnCaptureAddCircle.setVisibility(View.VISIBLE);
+                btnCaptureAdd.setText(rulesDialog(RuleType.VOICE).captureAction(cap, allVoice.contains(cap)));
+                btnCaptureAddCircle.setText(rulesDialog(RuleType.CIRCLE).captureAction(cap, allCircle.contains(cap)));
             } else {
                 captureStatusText.setVisibility(View.GONE);
                 btnCaptureAdd.setVisibility(View.GONE);
