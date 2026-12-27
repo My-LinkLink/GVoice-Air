@@ -8,6 +8,16 @@ public final class MuseVoiceGuardTest {
     }
 
     public static void main(String[] args) {
+        MuseVoiceGuard.LockedWindows locked = new MuseVoiceGuard.LockedWindows();
+        check(locked.skip(17, true), "let the system assistant handle a locked wake-up");
+        check(locked.skip(18, true), "a second window must not replace the first");
+        check(locked.skip(17, false), "unlocking must not forward the previous request");
+        check(!locked.skip(19, false), "a new wake-up after unlock can start a call");
+        locked.removed(17);
+        check(!locked.skip(17, false), "window ID may be reused after removal");
+        check(locked.skip(18, false), "unrelated removal doesn't release the locked panel");
+        check(locked.skip(-1, true) && !locked.skip(-1, false), "never remember a missing window ID");
+
         check(MuseVoiceGuard.isStartButton("", "发起语音通话"), "overlay call entry");
         check(MuseVoiceGuard.isEndButton("结束通话"), "overlay end control");
         check(MuseVoiceGuard.isMuteButton("静音"), "overlay mute control");

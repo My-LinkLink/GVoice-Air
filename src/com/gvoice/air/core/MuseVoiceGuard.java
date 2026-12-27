@@ -1,12 +1,32 @@
 package com.gvoice.air.core;
 
+import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Set;
 
 /** 仅识别 Muse 语音通话控件，普通听写按钮和聊天内容均不能作为通话入口。 */
 public final class MuseVoiceGuard {
     private MuseVoiceGuard() {}
 
     public enum State { UNAVAILABLE, OUTSIDE, PAGE, CLICKED, CONNECTING, CONNECTED, OVERLAY_CALL }
+
+    /** 锁屏时已由系统助手接手的窗口，解锁后也不应再转接。仅保存窗口编号。 */
+    public static final class LockedWindows {
+        private final Set<Integer> ids = new LinkedHashSet<>();
+
+        public boolean skip(int id, boolean locked) {
+            if (locked && id >= 0) {
+                ids.add(id);
+                // 仅监听窗口状态时可能收不到移除事件。
+                if (ids.size() > 64) ids.remove(ids.iterator().next());
+            }
+            return locked || ids.contains(id);
+        }
+
+        public void removed(int id) {
+            ids.remove(id);
+        }
+    }
 
     public static String id(String raw) {
         if (raw == null) return "";

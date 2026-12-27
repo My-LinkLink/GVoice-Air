@@ -348,6 +348,9 @@ public final class GoogleTriggerEngine {
         String pkg = item.findInstalledPackage(ctx);
         StringBuilder trace = new StringBuilder();
         if (pkg.isEmpty()) return finishFail(sourceTag, item.shortName, "未安装 Muse", trace, t0);
+        if (!VolumeKeyAccessibilityService.canStartMuseVoice(ctx)) {
+            return finishFail(sourceTag, item.shortName, "请解锁后再唤醒 Muse", trace, t0);
+        }
 
         boolean rootReady = isRootActive(ctx);
         boolean observe = VolumeKeyAccessibilityService.isRunning() && Looper.myLooper() != Looper.getMainLooper();
@@ -367,7 +370,7 @@ public final class GoogleTriggerEngine {
                 return unconfirmedMuse(sourceTag, item.shortName, trace, t0);
             }
             if (state == State.OUTSIDE || state == State.UNAVAILABLE) {
-                if (Thread.currentThread().isInterrupted()) {
+                if (Thread.currentThread().isInterrupted() || !VolumeKeyAccessibilityService.canStartMuseVoice(ctx)) {
                     return finishFail(sourceTag, item.shortName, "已取消唤醒", trace, t0);
                 }
                 trace.append("未检测到浮层，尝试主界面; ");
@@ -448,10 +451,11 @@ public final class GoogleTriggerEngine {
                 if (AssistantSetupHelper.switchDefaultAssistantPrivileged(ctx, pkg)) {
                     museIsDefault = true;
                     trace.append("热切默认助理=Muse; ");
-                    try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+                    if (!pauseMuseCheck(200L)) return null;
                 }
             }
             if (museIsDefault) {
+                if (!VolumeKeyAccessibilityService.canStartMuseVoice(ctx)) return null;
                 if (!visComp.isEmpty()) {
                     if (tryVisSessionWithRetry(false, false, 2, trace)) {
                         return "Muse 语音浮层 (VIS)";
@@ -460,6 +464,7 @@ public final class GoogleTriggerEngine {
                         return "Muse 语音浮层 (Shizuku)";
                     }
                 }
+                if (!VolumeKeyAccessibilityService.canStartMuseVoice(ctx)) return null;
                 if ((rootReady || shizukuReady) && tryPrivilegedKeyAssist(rootReady, shizukuReady, trace)) {
                     return "Muse 语音 (Assist)";
                 }
