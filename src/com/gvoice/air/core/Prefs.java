@@ -213,6 +213,14 @@ public final class Prefs {
         sp(ctx).edit().putBoolean("gemini_live_share", request).apply();
     }
 
+    public static boolean requestChatGptScreenShare(Context ctx) {
+        return sp(ctx).getBoolean("chatgpt_voice_share", false);
+    }
+
+    public static void setChatGptScreenShare(Context ctx, boolean request) {
+        sp(ctx).edit().putBoolean("chatgpt_voice_share", request).apply();
+    }
+
     public static boolean isGoogleTarget(String targetId) {
         return TARGET_GOOGLE_VOICE.equals(targetId)
                 || TARGET_GEMINI_APP.equals(targetId)

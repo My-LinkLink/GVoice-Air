@@ -70,6 +70,22 @@ public final class AppVoiceControlsTest {
                 "麦克风", null, "结束 Live 模式", null);
         overlay(Panel.SHARE, Action.WAIT, null, ROOT, "添加附件", null, "整个屏幕", null, "立即开始", SHARE);
         overlay(Panel.APP, Action.WAIT, null, ROOT, "添加附件", null, "与 Live 功能共享屏幕", SHARE);
+        for (String label : new String[]{"附件", "Attachments", "Attachment", "添加附件", "Add attachments"}) {
+            if (!AppVoiceControls.isAttachment(label) || AppVoiceControls.isScreenShare(label))
+                throw new AssertionError(label);
+            checks++;
+        }
+        for (String label : new String[]{"共享屏幕", "分享屏幕", "屏幕共享", "Share screen", "Share your screen"}) {
+            if (!AppVoiceControls.isScreenShare(label) || AppVoiceControls.isAttachment(label))
+                throw new AssertionError(label);
+            checks++;
+        }
+        for (String label : new String[]{null, "", "立即开始", "Start now", "整个屏幕", "单个应用", "取消",
+                "开始录制", "打开相机", "停止共享屏幕", "共享屏幕不可用", "附件中的内容", "Share screen with Live"}) {
+            if (AppVoiceControls.isScreenShare(label) || AppVoiceControls.isAttachment(label))
+                throw new AssertionError(label);
+            checks++;
+        }
         System.out.println("AppVoiceControls: " + checks + " passed");
     }
 }

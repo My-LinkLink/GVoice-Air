@@ -41,6 +41,29 @@ public final class AppVoiceSession {
         return attempted;
     }
 
+    public boolean requestChatShare(StringBuilder trace) {
+        if (!attempted || displayId != 0 || !Prefs.TARGET_CHATGPT_APP_VOICE.equals(target)
+                || !ChatVoiceShare.enabled(service)) return false;
+        try {
+            return new ChatVoiceShare(service, this::activeHostWindow).request(trace);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private boolean activeHostWindow() {
+        AccessibilityNodeInfo root = null;
+        try {
+            root = service.getRootInActiveWindow();
+            return root != null && isHost(target, root.getPackageName());
+        } catch (IllegalStateException | SecurityException ignored) {
+            return false;
+        } finally {
+            if (root != null) root.recycle();
+        }
+    }
+
     public String overlayStatus() {
         return status;
     }

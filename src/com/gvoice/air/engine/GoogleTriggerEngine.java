@@ -341,6 +341,10 @@ public final class GoogleTriggerEngine {
         }
         if (previous != null) {
             switch (previous.startInBackground(trace)) {
+                case SHARE_REQUESTED:
+                    return finishOk(source, name, "已请求共享，请在系统中确认", trace, t0);
+                case SHARE_UNAVAILABLE:
+                    return finishOk(source, name, "未确认系统共享页，可从通话中的「＋」手动共享", trace, t0);
                 case CONNECTED:
                     return finishOk(source, name, "后台通话已接通", trace, t0);
                 case CANCELLED:
@@ -365,6 +369,9 @@ public final class GoogleTriggerEngine {
             AppVoiceSession session = new AppVoiceSession(item.id);
             switch (session.awaitCall()) {
                 case IN_CALL:
+                    if (!gemini && session.requestChatShare(trace)) {
+                        return finishOk(source, name, "已请求共享，请在系统中确认", trace, t0);
+                    }
                     if (previous != null && session.startedHere() && previous.resumeAfterCall(trace)) {
                         return finishOk(source, name, "通话已转后台", trace, t0);
                     }

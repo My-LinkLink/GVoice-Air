@@ -92,8 +92,22 @@ public final class AppVoiceControls {
                 + " 通话=" + livePanel + " 结束=" + end + " 麦克风=" + mic;
     }
 
+    public static boolean isAttachment(CharSequence label) {
+        return matches(label, "附件", "添加附件", "Attachments", "Attachment", "Add attachment", "Add attachments");
+    }
+
+    public static boolean isScreenShare(CharSequence label) {
+        return matches(label, "共享屏幕", "分享屏幕", "屏幕共享", "共享我的屏幕", "分享我的屏幕",
+                "Share screen", "Share my screen", "Share your screen");
+    }
+
+    public static boolean isAttachmentOption(CharSequence label) {
+        return matches(label, "相机", "拍照", "照片", "图库", "相册", "文件", "选择照片", "拍摄照片",
+                "Camera", "Photos", "Files", "Take photo", "Choose photos");
+    }
+
     private static boolean matches(CharSequence description, String... labels) {
-        if (description == null) return false;
+        if (description == null || description.length() > 48) return false;
         for (String label : labels) {
             if (label.equalsIgnoreCase(description.toString())) return true;
         }

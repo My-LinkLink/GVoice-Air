@@ -35,6 +35,8 @@ public final class AppVoiceReturn {
     private int originId;
     private ComponentName origin;
     private int callId;
+    private long promptStarted;
+    private boolean restored;
 
     static Object bind(String name, Class<?> api) throws ReflectiveOperationException {
         IBinder remote = SystemServiceHelper.getSystemService(name);
@@ -61,9 +63,13 @@ public final class AppVoiceReturn {
     }
 
     /** 只查询主屏最上方的一至两个任务，丢弃 Intent 附加数据。 */
-    @SuppressWarnings("unchecked")
     private List<RunningTaskInfo> top(int count) throws ReflectiveOperationException {
-        return (List<RunningTaskInfo>) getTasks.invoke(tasks, count, false, false, Display.DEFAULT_DISPLAY);
+        return top(count, Display.DEFAULT_DISPLAY);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<RunningTaskInfo> top(int count, int display) throws ReflectiveOperationException {
+        return (List<RunningTaskInfo>) getTasks.invoke(tasks, count, false, false, display);
     }
 
     private boolean onOrigin() throws ReflectiveOperationException {
@@ -71,11 +77,10 @@ public final class AppVoiceReturn {
         return !list.isEmpty() && isOrigin(list.get(0));
     }
 
-    @SuppressWarnings("unchecked")
     private boolean onVoiceDisplay(int display) {
         try {
             if (display <= 0 || !ready() || !onOrigin()) return false;
-            List<RunningTaskInfo> list = (List<RunningTaskInfo>) getTasks.invoke(tasks, 1, false, false, display);
+            List<RunningTaskInfo> list = top(1, display);
             if (list.isEmpty()) return callId == 0;
             RunningTaskInfo task = list.get(0);
             if (!valid(task) || !host.equals(task.topActivity.getPackageName())
@@ -138,11 +143,26 @@ public final class AppVoiceReturn {
         return valid(task) && task.taskId == originId && origin.equals(task.topActivity);
     }
 
-    public enum Start { UNSUPPORTED, CONNECTED, CANCELLED, UNCONFIRMED }
+    public enum Start { UNSUPPORTED, CONNECTED, CANCELLED, UNCONFIRMED, SHARE_REQUESTED, SHARE_UNAVAILABLE }
+
+    private boolean isCall(RunningTaskInfo task) throws ReflectiveOperationException {
+        return valid(task) && task.taskId == callId && host.equals(task.topActivity.getPackageName())
+                && (host + ".MainActivity").equals(task.topActivity.getClassName());
+    }
+
+    private boolean projectionPrompt(List<RunningTaskInfo> list) throws ReflectiveOperationException {
+        if (list.isEmpty()) return false;
+        RunningTaskInfo task = list.get(0);
+        return valid(task) && (task.taskId == callId || (list.size() == 2 && isCall(list.get(1))))
+                && "com.android.systemui".equals(task.topActivity.getPackageName())
+                && "com.android.systemui.mediaprojection.permission.MediaProjectionPermissionActivity"
+                .equals(task.topActivity.getClassName());
+    }
 
     /** 只在 ChatGPT 声明支持嵌入且已有麦克风权限时启动。副屏上不操作授权或登录。 */
     public Start startInBackground(StringBuilder trace) {
         if (!Prefs.TARGET_CHATGPT_APP_VOICE.equals(target)) return Start.UNSUPPORTED;
+        boolean askShare = ChatVoiceShare.enabled(service);
         try {
             try (ChatVoiceDisplay session = new ChatVoiceDisplay(service)) {
                 if (!session.supported()) return Start.UNSUPPORTED;
@@ -168,11 +188,11 @@ public final class AppVoiceReturn {
                 Thread.sleep(230L);
                 if (!onVoiceDisplay(id) || !micActive()) return Start.UNCONFIRMED;
             }
-            // 释放副屏后确认通话仍在后台，不切换或重新拉起用户的任务。
+            // 不把尚未处理的系统确认页从副屏搬到主屏。释放副屏可能使它被系统关闭。
             Thread.sleep(180L);
             if (!ready() || !micActive() || !onOrigin()) return Start.UNCONFIRMED;
-            origin = null;
-            if (mode == Prefs.CALL_BUBBLE) service.voiceBubble.show(this, true);
+            if (askShare && ChatVoiceShare.enabled(service)) return requestOnMainDisplay(trace);
+            returnedToOrigin();
             return Start.CONNECTED;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -181,6 +201,79 @@ public final class AppVoiceReturn {
             trace.append("副屏异常 ").append(reason.getClass().getSimpleName()).append("; ");
         }
         return Start.CANCELLED;
+    }
+
+    private void returnedToOrigin() {
+        origin = null;
+        if (mode == Prefs.CALL_BUBBLE) service.voiceBubble.show(this, true);
+    }
+
+    private boolean activeCallOnMain() {
+        try {
+            List<RunningTaskInfo> list = top(2);
+            return list.size() == 2 && isCall(list.get(0)) && isOrigin(list.get(1))
+                    && ready() && micActive();
+        } catch (Exception | LinkageError ignored) {
+            return false;
+        }
+    }
+
+    /** 只在共享开关打开时短暂显示已接通的原通话。只核对系统页的组件，不操作授权。 */
+    private Start requestOnMainDisplay(StringBuilder trace) throws ReflectiveOperationException, InterruptedException {
+        if (!ready() || !onOrigin() || !micActive()) return Start.UNCONFIRMED;
+        setFocus.invoke(tasks, callId);
+        long until = SystemClock.elapsedRealtime() + 1300L;
+        while (ready() && SystemClock.elapsedRealtime() < until) {
+            List<RunningTaskInfo> list = top(1);
+            if (!list.isEmpty() && isCall(list.get(0))) break;
+            if (list.isEmpty() || !isOrigin(list.get(0))) return Start.UNCONFIRMED;
+            Thread.sleep(50L);
+        }
+        if (!activeCallOnMain()) {
+            if (ready() && onOrigin() && micActive()) returnedToOrigin();
+            trace.append("主屏未确认本次通话; ");
+            return Start.SHARE_UNAVAILABLE;
+        }
+        trace.append("主屏通话=").append(SystemClock.elapsedRealtime() - created).append("ms; ");
+        ChatVoiceShare share = new ChatVoiceShare(service, this::activeCallOnMain);
+        if (!share.request(trace)) return Start.SHARE_UNAVAILABLE;
+        until = SystemClock.elapsedRealtime() + 1600L;
+        while (ready() && SystemClock.elapsedRealtime() < until) {
+            List<RunningTaskInfo> list = top(2);
+            if (projectionPrompt(list)) {
+                promptStarted = SystemClock.elapsedRealtime();
+                trace.append("主屏已检测到系统确认页; ");
+                service.voiceBubble.followShare(this);
+                return Start.SHARE_REQUESTED;
+            }
+            if (list.isEmpty() || !isCall(list.get(0))) break;
+            Thread.sleep(55L);
+        }
+        trace.append("主屏未检测到确认页，不重复请求; ");
+        return Start.SHARE_UNAVAILABLE;
+    }
+
+    /** 仅在本人完成或取消本次确认后恢复原任务。选择其他应用或离开时立即停止。 */
+    boolean waitForShareDecision() {
+        try {
+            long elapsed = SystemClock.elapsedRealtime() - promptStarted;
+            if (promptStarted == 0 || origin == null || !ready() || elapsed >= 120000L || !micActive()) return false;
+            List<RunningTaskInfo> list = top(2);
+            if (list.isEmpty() || !valid(list.get(0))) return false;
+            RunningTaskInfo first = list.get(0);
+            if (projectionPrompt(list)) return !restored;
+            if (isOrigin(first)) {
+                returnedToOrigin();
+                return false;
+            }
+            if (!restored && isCall(first)
+                    && list.size() == 2 && isOrigin(list.get(1)) && ready()) {
+                setFocus.invoke(tasks, originId);
+                restored = true;
+                return true;
+            }
+        } catch (Exception | LinkageError ignored) {}
+        return false;
     }
 
     public boolean resumeAfterCall(StringBuilder trace) {

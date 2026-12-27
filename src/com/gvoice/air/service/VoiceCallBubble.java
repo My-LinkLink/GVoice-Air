@@ -35,6 +35,15 @@ final class VoiceCallBubble {
         this.worker = worker;
     }
 
+    void followShare(AppVoiceReturn call) {
+        main.postDelayed(() -> {
+            if (service != VolumeKeyAccessibilityService.connectedInstance()) return;
+            worker.execute(() -> {
+                if (call.waitForShareDecision()) followShare(call);
+            });
+        }, 230L);
+    }
+
     void show(AppVoiceReturn call, boolean chatGpt) {
         main.post(() -> {
             if (service != VolumeKeyAccessibilityService.connectedInstance()

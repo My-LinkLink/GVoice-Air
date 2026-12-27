@@ -886,23 +886,19 @@ public class MainActivity extends Activity implements LogStore.Listener {
             tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             tip.setTextColor(theme.textSecondary);
             callModeRow.addView(tip, topMarginLp(6));
+            if (Build.VERSION.SDK_INT >= 34) {
+                addShareSwitch(callModeRow, "ChatGPT", "通话时请求共享屏幕",
+                        "接通后短暂显示 ChatGPT 并请求共享。请在系统页确认范围。关闭后只启动语音。",
+                        Prefs.requestChatGptScreenShare(this), v -> Prefs.setChatGptScreenShare(this, v));
+            }
             callModeRow.setVisibility(Prefs.TARGET_CHATGPT_APP_VOICE.equals(initialTarget) ? View.VISIBLE : View.GONE);
             card.addView(callModeRow);
         }
         geminiShareRow = new LinearLayout(this);
         geminiShareRow.setOrientation(LinearLayout.VERTICAL);
-        GlassUiKit.AppleSwitchView shareSwitch = addSwitchRow(geminiShareRow, "共享整个屏幕",
+        addShareSwitch(geminiShareRow, "Gemini Live", "共享整个屏幕",
                 "唤醒时请求与 Gemini Live 共享屏幕，需在系统中确认。关闭后只启动语音。",
                 Prefs.requestGeminiScreenShare(this), v -> Prefs.setGeminiScreenShare(this, v));
-        shareSwitch.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(view, info);
-                info.setClassName("android.widget.Switch");
-                info.setContentDescription("Gemini Live 共享整个屏幕");
-                info.setCheckable(true);
-                info.setChecked(shareSwitch.isChecked());
-            }
-        });
         geminiShareRow.setVisibility(Prefs.TARGET_GEMINI_LIVE.equals(initialTarget) ? View.VISIBLE : View.GONE);
         card.addView(geminiShareRow);
 
@@ -3060,6 +3056,21 @@ public class MainActivity extends Activity implements LogStore.Listener {
                 GlassUiKit.withAlpha(color, theme.dark ? 44 : 24),
                 GlassUiKit.withAlpha(color, 72),
                 12f));
+    }
+
+    private void addShareSwitch(LinearLayout row, String host, String title, String description,
+                                boolean initial, GlassUiKit.AppleSwitchView.OnCheckedChangeListener listener) {
+        GlassUiKit.AppleSwitchView toggle = addSwitchRow(row, title, description, initial, listener);
+        toggle.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(
+                    View view, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(view, info);
+                info.setClassName("android.widget.Switch");
+                info.setContentDescription(host + " " + title);
+                info.setCheckable(true);
+                info.setChecked(toggle.isChecked());
+            }
+        });
     }
 
     private GlassUiKit.AppleSwitchView addSwitchRow(
