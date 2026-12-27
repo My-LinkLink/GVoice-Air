@@ -29,7 +29,8 @@
 - **Google 语音 / Gemini 浮层**：四层自动降级触发引擎（`VIS 原生直调（含后台冷启动重绑退避重试）` → `VIS Shizuku 代理` → `KEYCODE_ASSIST 219` → `Google Voice / Gemini Direct Intent`）。
 - **Google 圈选搜索（Circle to Search）**：Android 15–17 具备 UID 0 时优先走原生 `CSService (ContextualSearchManager)` 免切默认助理直通（支持 5 秒临时目标包覆写），其余场景无缝走 `VIS omni.entry_point=1`（含重绑重试）并兜底 Google Lens。
 - **ChatGPT 透明悬浮语音球热切**：授权 Shizuku 或 Root 时，触发「ChatGPT 语音」自动毫秒级热切系统默认数字助理至 ChatGPT 并弹出悬浮语音球；下次唤起 Google 语音或圈选搜索时自动无感切回 Google，无需手动反复切换。
-- **Meta Muse 语音多级直达**：新增 **Muse 语音对话 / Muse 文字对话**（`com.facebook.aura`），按「系统助理 VIS/ASSIST → `ACTION_VOICE_COMMAND` → 动态语音 Activity / Root 穿透 → 主界面 + 4.5s 无障碍安全自动点语音（带已在通话防误挂保护）」四级自动降级。
+- **Muse 语音对话**　优先打开 Muse 原生小窗。小窗初始可能处于听写模式，无障碍已连接时，GVoice Air 会尝试点击「发起语音通话」。如果系统受理了请求但没有显示小窗，则尝试从 Muse 主界面发起通话。每次唤醒最多点击一次通话入口，只有检测到通话控件或连接状态才会显示成功。
+- **OriginOS 7 上的 Muse 小窗**　如果点击「Muse 语音」只能打开全屏通话，可在「系统设置 → 应用管理 → Muse → 权限 → 所有权限」检查「后台弹出界面」。允许后 Muse 可以从后台打开页面，请按需开启。实测机型只需此项即可显示小窗，「悬浮窗」保持关闭。若喊「小 V 小 V」没有转接，请在 GVoice Air 中确认「自动检测并拦截」和「悬浮语音窗深度扫描」均已开启。
 - **扩展多 AI 生态**：内置支持 **Meta Muse、Claude、DeepSeek、Grok、豆包 / 小豆、Operit AI、Kimi、Perplexity、通义千问 / Qwen、腾讯元宝、Microsoft Copilot**，并在后台唤起时自动走 Root / Shizuku `am start` 与 Android 14–17 BAL 放行。
 - **全局联动**：顶部默认 AI 切换后，主界面快捷按钮、官方助手拦截目标、实体音量键手势与系统控制中心快捷磁贴自动同步。
 

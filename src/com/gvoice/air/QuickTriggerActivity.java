@@ -63,7 +63,7 @@ public class QuickTriggerActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         handler.postDelayed(() -> {
             GoogleTriggerEngine.triggerTargetAsync(getApplicationContext(), finalTargetId, src, true, res -> {
-                if (!res.ok) {
+                if (!res.ok && !res.unconfirmed) {
                     Toast.makeText(getApplicationContext(),
                             "唤起失败：" + res.channel + "，请打开 GVoice Air 检查日志",
                             Toast.LENGTH_SHORT).show();

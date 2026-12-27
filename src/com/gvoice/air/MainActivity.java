@@ -2663,7 +2663,10 @@ public class MainActivity extends Activity implements LogStore.Listener {
         }
         GoogleTriggerEngine.triggerTargetAsync(this, targetId, "主界面实测", res -> {
             if (isFinishing() || isDestroyed() || heroStatusView == null) return;
-            if (res.ok) {
+            if (res.unconfirmed) {
+                heroStatusView.setText(res.channel);
+                heroStatusView.setTextColor(theme.warn);
+            } else if (res.ok) {
                 heroStatusView.setText("✓ " + res.targetName + " 成功 (" + res.channel + " · " + res.elapsedMs + "ms)");
                 heroStatusView.setTextColor(theme.ok);
             } else {
