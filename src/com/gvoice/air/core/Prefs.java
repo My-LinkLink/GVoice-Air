@@ -24,7 +24,9 @@ public final class Prefs {
     public static final String TARGET_GOOGLE_VOICE = "voice";
     public static final String TARGET_CTS = "cts";
     public static final String TARGET_GEMINI_APP = "gemini_app";
+    public static final String TARGET_GEMINI_LIVE = "gemini_live";
     public static final String TARGET_CHATGPT_VOICE = "chatgpt_voice";
+    public static final String TARGET_CHATGPT_APP_VOICE = "chatgpt_app_voice";
     public static final String TARGET_CHATGPT_CHAT = "chatgpt_chat";
     public static final String TARGET_MUSE_VOICE = "muse_voice";
     public static final String TARGET_MUSE = "muse";
@@ -180,9 +182,14 @@ public final class Prefs {
         sp(ctx).edit().putBoolean("intercept_official_enabled", enabled).apply();
     }
 
+    public static boolean isAppVoiceTarget(String targetId) {
+        return TARGET_CHATGPT_APP_VOICE.equals(targetId) || TARGET_GEMINI_LIVE.equals(targetId);
+    }
+
     public static boolean isGoogleTarget(String targetId) {
         return TARGET_GOOGLE_VOICE.equals(targetId)
                 || TARGET_GEMINI_APP.equals(targetId)
+                || TARGET_GEMINI_LIVE.equals(targetId)
                 || TARGET_CTS.equals(targetId);
     }
 

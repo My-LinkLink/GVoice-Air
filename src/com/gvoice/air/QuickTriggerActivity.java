@@ -56,6 +56,11 @@ public class QuickTriggerActivity extends Activity {
         } else {
             targetId = Prefs.getInterceptReplaceTarget(this);
         }
+        // 公开快捷入口不能按外部传入的 ID 擅自选择新的应用内通话目标。
+        if (Prefs.isAppVoiceTarget(targetId) && !targetId.equals(Prefs.getInterceptReplaceTarget(this))) {
+            safeFinish();
+            return;
+        }
         final String finalTargetId = targetId;
         final String src = fromTile ? "快捷磁贴" : "快捷入口";
 
