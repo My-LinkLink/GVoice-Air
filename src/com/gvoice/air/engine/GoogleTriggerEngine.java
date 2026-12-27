@@ -115,18 +115,32 @@ public final class GoogleTriggerEngine {
         if (targetId == null || targetId.isEmpty() || Prefs.TARGET_NONE.equals(targetId)) return;
         final Context appCtx = ctx.getApplicationContext();
         long now = SystemClock.uptimeMillis();
+        // 队列前面可能还有其他助手在等待。过期的通话请求不能在用户离开后补开麦克风。
+        if (Prefs.isAppVoiceTarget(targetId)) {
+            if (now - lastTriggerAtMs < 320L || !APP_VOICE_PENDING.compareAndSet(false, true)) return;
+            lastTriggerAtMs = now;
+            long requested = SystemClock.elapsedRealtime();
+            EXEC.execute(() -> {
+                try {
+                    TriggerResult res = SystemClock.elapsedRealtime() - requested > 1500L
+                            ? finishFail(sourceTag, AiTargetCatalog.shortName(targetId), "通话请求已过期",
+                                    new StringBuilder(), requested)
+                            : triggerTargetSync(appCtx, targetId, sourceTag, fromBackground);
+                    if (cb != null) MAIN.post(() -> cb.onComplete(res));
+                } finally {
+                    APP_VOICE_PENDING.set(false);
+                }
+            });
+            return;
+        }
         if (now - lastTriggerAtMs < 320L) {
             return;
         }
-        boolean appVoice = Prefs.isAppVoiceTarget(targetId);
-        if (appVoice && !APP_VOICE_PENDING.compareAndSet(false, true)) return;
         lastTriggerAtMs = now;
         EXEC.execute(() -> {
-            try {
-                TriggerResult res = triggerTargetSync(appCtx, targetId, sourceTag, fromBackground);
-                if (cb != null) MAIN.post(() -> cb.onComplete(res));
-            } finally {
-                if (appVoice) APP_VOICE_PENDING.set(false);
+            TriggerResult res = triggerTargetSync(appCtx, targetId, sourceTag, fromBackground);
+            if (cb != null) {
+                MAIN.post(() -> cb.onComplete(res));
             }
         });
     }
