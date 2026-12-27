@@ -196,6 +196,10 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         return running;
     }
 
+    static VolumeKeyAccessibilityService connectedInstance() {
+        return running ? instance : null;
+    }
+
     public static boolean isAnyVolumeKeyActiveOrRecent(long windowMs) {
         if (anyVolumeKeyHeld) return true;
         long last = lastAnyVolumeKeyAtMs;
@@ -1185,6 +1189,10 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         if (recordAndCheckCircuitBreaker(pkg)) return false;
 
         AiTargetCatalog.AiItem replaceItem = AiTargetCatalog.find(replaceTargetId);
+        if (Prefs.isAppVoiceTarget(replaceTargetId)
+                && (!AppVoiceSession.canStart(this) || AppVoiceSession.isHost(replaceTargetId, pkg))) {
+            return false;
+        }
         if (replaceItem.candidatePackages != null && replaceItem.candidatePackages.contains(pkg)) {
             return false;
         }

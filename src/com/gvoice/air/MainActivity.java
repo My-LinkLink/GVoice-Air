@@ -812,7 +812,8 @@ public class MainActivity extends Activity implements LogStore.Listener {
                         v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                         Prefs.setInterceptReplaceTarget(this, item.id);
                         syncPrimaryAiViews();
-                        heroStatusView.setText("已切换默认 AI 为「" + item.shortName + "」，点击上方主按钮或手势即可唤起");
+                        heroStatusView.setText(Prefs.isAppVoiceTarget(item.id) ? item.desc
+                                : "已切换默认 AI 为「" + item.shortName + "」，点击上方主按钮或手势即可唤起");
                         heroStatusView.setTextColor(theme.accent);
                         LogStore.info("首选 AI 切换为 -> " + item.shortName);
                     });
@@ -841,7 +842,8 @@ public class MainActivity extends Activity implements LogStore.Listener {
                 Prefs.getInterceptReplaceTarget(this), id -> {
                     Prefs.setInterceptReplaceTarget(this, id);
                     syncPrimaryAiViews();
-                    heroStatusView.setText("默认 AI 已切换为「" + AiTargetCatalog.shortName(id) + "」");
+                    heroStatusView.setText(Prefs.isAppVoiceTarget(id) ? AiTargetCatalog.find(id).desc
+                            : "默认 AI 已切换为「" + AiTargetCatalog.shortName(id) + "」");
                     heroStatusView.setTextColor(theme.accent);
                 }));
         modelDrawer.addView(btnAllModels, amLp);
@@ -883,7 +885,8 @@ public class MainActivity extends Activity implements LogStore.Listener {
      */
     private static boolean shouldShowSecondaryCtsButton(String targetId) {
         return Prefs.TARGET_GOOGLE_VOICE.equals(targetId)
-                || Prefs.TARGET_GEMINI_APP.equals(targetId);
+                || Prefs.TARGET_GEMINI_APP.equals(targetId)
+                || Prefs.TARGET_GEMINI_LIVE.equals(targetId);
     }
 
     private void syncPrimaryAiViews() {

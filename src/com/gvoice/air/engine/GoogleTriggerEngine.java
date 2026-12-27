@@ -24,6 +24,7 @@ import com.gvoice.air.core.MuseVoiceGuard.State;
 import com.gvoice.air.core.Prefs;
 import com.gvoice.air.core.RootBridge;
 import com.gvoice.air.core.ShizukuBridge;
+import com.gvoice.air.service.AppVoiceSession;
 import com.gvoice.air.service.VolumeKeyAccessibilityService;
 import java.lang.reflect.Method;
 import java.util.Locale;
@@ -84,6 +85,7 @@ public final class GoogleTriggerEngine {
     private static final int VIS_OK = 1;
     private static final int VIS_FALSE_RETRYABLE = 0;
     private static final int VIS_ERROR_FATAL = -1;
+    private static final AtomicBoolean APP_VOICE_PENDING = new AtomicBoolean();
 
     private GoogleTriggerEngine() {}
 
@@ -122,6 +124,24 @@ public final class GoogleTriggerEngine {
         if (targetId == null || targetId.isEmpty() || Prefs.TARGET_NONE.equals(targetId)) return;
         final Context appCtx = ctx.getApplicationContext();
         long now = SystemClock.uptimeMillis();
+        // 队列前面可能还有其他助手在等待。过期的通话请求不能在用户离开后补开麦克风。
+        if (Prefs.isAppVoiceTarget(targetId)) {
+            if (now - lastTriggerAtMs < 320L || !APP_VOICE_PENDING.compareAndSet(false, true)) return;
+            lastTriggerAtMs = now;
+            long requested = SystemClock.elapsedRealtime();
+            EXEC.execute(() -> {
+                try {
+                    TriggerResult res = SystemClock.elapsedRealtime() - requested > 1500L
+                            ? finishFail(sourceTag, AiTargetCatalog.shortName(targetId), "通话请求已过期",
+                                    new StringBuilder(), requested)
+                            : triggerTargetSync(appCtx, targetId, sourceTag, fromBackground);
+                    if (cb != null) MAIN.post(() -> cb.onComplete(res));
+                } finally {
+                    APP_VOICE_PENDING.set(false);
+                }
+            });
+            return;
+        }
         if (now - lastTriggerAtMs < 320L) {
             return;
         }
@@ -157,6 +177,9 @@ public final class GoogleTriggerEngine {
         }
         if (Prefs.TARGET_CTS.equals(targetId)) {
             return runCircleToSearch(ctx, item.shortName, sourceTag, fromBackground, t0);
+        }
+        if (Prefs.isAppVoiceTarget(targetId)) {
+            return runAppVoice(ctx, item, sourceTag, fromBackground, t0);
         }
         if (Prefs.TARGET_CHATGPT_VOICE.equals(targetId)) {
             return runChatGptVoice(ctx, item, sourceTag, fromBackground, t0);
@@ -271,6 +294,35 @@ public final class GoogleTriggerEngine {
             return finishOk(sourceTag, name, "Google Lens 兜底", trace, t0);
         }
         return finishFail(sourceTag, name, "圈选未触发(需设为默认助理)", trace, t0);
+    }
+
+    /** 应用内通话与系统助理小窗各自独立，不切换默认助理。 */
+    private static TriggerResult runAppVoice(Context ctx, AiTargetCatalog.AiItem item,
+                                             String source, boolean fromBackground, long t0) {
+        StringBuilder trace = new StringBuilder();
+        String name = item.shortName;
+        String pkg = item.findInstalledPackage(ctx);
+        if (pkg.isEmpty()) return finishFail(source, name, "请先安装对应应用", trace, t0);
+        if (!AppVoiceSession.canStart(ctx)) return finishFail(source, name, "请先解锁", trace, t0);
+        boolean rootReady = isRootActive(ctx);
+        if (!AppVoiceSession.canStart(ctx) || !launchActivityRobust(ctx, buildLaunchIntent(ctx, pkg), pkg,
+                fromBackground, rootReady, "应用主界面", trace)) {
+            return finishFail(source, name, "未打开应用", trace, t0);
+        }
+        if (Looper.myLooper() != Looper.getMainLooper() && VolumeKeyAccessibilityService.isRunning()) {
+            switch (new AppVoiceSession(item.id).awaitCall()) {
+                case IN_CALL:
+                    return finishOk(source, name, "已进入语音通话界面", trace, t0);
+                case CANCELLED:
+                    return finishFail(source, name, "窗口已离开或请求已取消", trace, t0);
+                case UNCONFIRMED:
+                    return finishFail(source, name, "已请求通话，未检测到通话控件", trace, t0);
+                case MANUAL:
+                    break;
+            }
+        }
+        String button = Prefs.TARGET_CHATGPT_APP_VOICE.equals(item.id) ? "开始语音对话" : "打开 Gemini Live";
+        return finishFail(source, name, "请在应用内手动点「" + button + "」", trace, t0);
     }
 
     private static TriggerResult runChatGptVoice(Context ctx, AiTargetCatalog.AiItem item,

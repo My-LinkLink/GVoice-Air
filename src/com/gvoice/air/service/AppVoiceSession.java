@@ -1,0 +1,156 @@
+package com.gvoice.air.service;
+
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.graphics.Rect;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityNodeInfo;
+import com.gvoice.air.core.AppVoiceControls;
+import com.gvoice.air.core.Prefs;
+import com.gvoice.air.engine.AssistantSetupHelper;
+import java.util.ArrayList;
+
+/** 只在一次应用内语音请求期间检查前台窗口，不注册常驻扫描或手势。 */
+public final class AppVoiceSession {
+    public enum Result { IN_CALL, MANUAL, UNCONFIRMED, CANCELLED }
+
+    private static final int MAX_NODES = 480;
+    private final String target;
+    private final VolumeKeyAccessibilityService service;
+    private boolean entered;
+    private boolean attempted;
+    private long deadline;
+
+    public AppVoiceSession(String target) {
+        this.target = target;
+        this.service = VolumeKeyAccessibilityService.connectedInstance();
+    }
+
+    public static boolean canStart(Context context) {
+        try {
+            PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            KeyguardManager lock = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+            return power != null && power.isInteractive() && lock != null
+                    && !lock.isKeyguardLocked() && !lock.isDeviceLocked();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    static boolean isHost(String target, CharSequence owner) {
+        if (owner == null) return false;
+        if (Prefs.TARGET_CHATGPT_APP_VOICE.equals(target)) {
+            return AssistantSetupHelper.PKG_CHATGPT.contentEquals(owner);
+        }
+        // Gemini 由独立应用启动，Live 界面通常由 Google 应用承载。
+        return Prefs.TARGET_GEMINI_LIVE.equals(target) && (AssistantSetupHelper.PKG_GOOGLE.contentEquals(owner)
+                || AssistantSetupHelper.PKG_GEMINI.contentEquals(owner));
+    }
+
+    public Result awaitCall() {
+        if (service == null) return Result.MANUAL;
+        deadline = SystemClock.elapsedRealtime() + 4500L;
+        try {
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (!ready()) return Result.CANCELLED;
+                Result result = inspect();
+                if (result != null) return result;
+                Thread.sleep(160L);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Result.CANCELLED;
+        } catch (IllegalStateException | SecurityException ignored) {
+            // 窗口或服务在扫描期间被撤销，不能再点击。
+            return Result.CANCELLED;
+        }
+        return attempted ? Result.UNCONFIRMED : Result.MANUAL;
+    }
+
+    private boolean ready() {
+        return service == VolumeKeyAccessibilityService.connectedInstance() && canStart(service)
+                && !Thread.currentThread().isInterrupted() && SystemClock.elapsedRealtime() < deadline;
+    }
+
+    /** null 表示界面还在加载。只检查控件描述，不读取输入框或消息正文。 */
+    private Result inspect() {
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        if (root == null) return null;
+        ArrayList<AccessibilityNodeInfo> nodes = new ArrayList<>();
+        nodes.add(root);
+        try {
+            CharSequence owner = root.getPackageName();
+            int window = root.getWindowId();
+            if (!isHost(target, owner)) return entered ? Result.CANCELLED : null;
+            if (window < 0) return null;
+            entered = true;
+            AppVoiceControls controls = new AppVoiceControls(Prefs.TARGET_CHATGPT_APP_VOICE.equals(target));
+            AccessibilityNodeInfo start = null;
+            AccessibilityNodeInfo anchor = null;
+            for (int i = 0; i < nodes.size(); i++) {
+                AccessibilityNodeInfo node = nodes.get(i);
+                if (node.getWindowId() != window || !owner.equals(node.getPackageName())
+                        || node.isEditable() || node.isPassword()) continue;
+                if (node.isVisibleToUser()) {
+                    AppVoiceControls.Role role = controls.observe(node.getContentDescription());
+                    if (role == AppVoiceControls.Role.START) start = node;
+                    if (role == AppVoiceControls.Role.ANCHOR) anchor = node;
+                }
+                int count = node.getChildCount();
+                if (count > MAX_NODES - nodes.size()) return null;
+                for (int j = 0; j < count; j++) {
+                    AccessibilityNodeInfo child = node.getChild(j);
+                    if (child != null) nodes.add(child);
+                }
+            }
+            AppVoiceControls.Action action = controls.action();
+            if (action == AppVoiceControls.Action.IN_CALL) return Result.IN_CALL;
+            if (attempted || action != AppVoiceControls.Action.START || start == null || anchor == null) return null;
+            // Compose 图标的描述与点击动作可能分布在不同层。只向上寻找同窗口的按钮。
+            AccessibilityNodeInfo button = start;
+            for (int depth = 0; depth <= 6; depth++) {
+                if (!eligible(button, owner, window)) return null;
+                if (button.isClickable()) {
+                    if (!start.refresh() || !eligible(start, owner, window)
+                            || !controls.isStart(start.getContentDescription()) || !button.refresh()
+                            || !eligible(button, owner, window) || !button.isClickable()
+                            || !inToolbar(root, anchor, start, button)) return null;
+                    AccessibilityNodeInfo current = service.getRootInActiveWindow();
+                    if (current == null) return Result.CANCELLED;
+                    nodes.add(current);
+                    if (!ready() || current.getWindowId() != window
+                            || !owner.equals(current.getPackageName())) return Result.CANCELLED;
+                    attempted = true;
+                    if (!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return Result.MANUAL;
+                    deadline = SystemClock.elapsedRealtime() + 3000L;
+                    return null;
+                }
+                button = button.getParent();
+                if (button == null) return null;
+                nodes.add(button);
+            }
+            return null;
+        } finally {
+            for (AccessibilityNodeInfo node : nodes) node.recycle();
+        }
+    }
+
+    // 图标和导航菜单（ChatGPT）或添加附件（Gemini）必须在同一行，不能误点消息列表。
+    private static boolean inToolbar(AccessibilityNodeInfo root, AccessibilityNodeInfo anchor,
+                                     AccessibilityNodeInfo start, AccessibilityNodeInfo button) {
+        Rect window = new Rect(), bar = new Rect(), icon = new Rect(), hit = new Rect();
+        root.getBoundsInScreen(window);
+        anchor.getBoundsInScreen(bar);
+        start.getBoundsInScreen(icon);
+        button.getBoundsInScreen(hit);
+        return !icon.isEmpty() && !bar.isEmpty() && icon.top < bar.bottom && bar.top < icon.bottom
+                && window.contains(icon.centerX(), icon.centerY()) && hit.contains(icon.centerX(), icon.centerY())
+                && hit.width() <= window.width() / 2 && hit.height() <= window.height() / 3;
+    }
+
+    private static boolean eligible(AccessibilityNodeInfo node, CharSequence owner, int window) {
+        return node.getWindowId() == window && owner.equals(node.getPackageName()) && node.isVisibleToUser()
+                && node.isEnabled() && !node.isEditable() && !node.isPassword();
+    }
+}
