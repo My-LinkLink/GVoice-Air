@@ -37,6 +37,12 @@ public final class OriginOsGuardTest {
         check(!OriginOsGuard.isListeningPrompt("我在听音乐"), "ordinary text");
         check(OriginOsGuard.isListeningPrompt("我在听"), "listening");
         check(OriginOsGuard.isListeningPrompt("正在聆听…"), "listening with ellipsis");
+        check(OriginOsGuard.isListeningControl(pkg + ":id/siv_icon_voice_wave", null, null), "live voice wave");
+        check(OriginOsGuard.isListeningControl(pkg + ":id/siv_edit", "我在听", null), "listening input");
+        check(OriginOsGuard.isListeningControl(pkg + ":id/siv_edit", null, "正在聆听…"), "input description");
+        check(!OriginOsGuard.isListeningControl(pkg + ":id/siv_edit", "我在听音乐", null), "typed text");
+        check(!OriginOsGuard.isListeningControl(pkg + ":id/siv_icon_voice", null, null), "idle microphone");
+        check(!OriginOsGuard.isListeningControl("other.app:id/siv_icon_voice_wave", null, null), "other app");
         System.out.println("OriginOsGuardTest passed");
     }
 }

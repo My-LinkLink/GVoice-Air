@@ -68,6 +68,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
     private static final long COMBO_WINDOW_MS = 280L;
     private static final long INTERCEPT_COOLDOWN_MS = 1400L;
     private static final long WINDOW_SCAN_MIN_INTERVAL_MS = 110L;
+    private static final long[] COPILOT_RETRY_DELAYS_MS = {160L, 320L, 600L, 1100L};
     private static final long SCREEN_OFF_SUPPRESS_MS = 1600L;
     private static final long CIRCUIT_WINDOW_MS = 10_000L;
     private static final long CIRCUIT_MUTE_MS = 25_000L;
@@ -91,6 +92,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
     private volatile String lastInterceptedWinPkg = "";
     private boolean screenReceiverRegistered = false;
     private Runnable pendingInterceptLaunchTask = null;
+    private CopilotRecheck pendingCopilotRecheck;
     private boolean pendingTrailingWindowScan = false;
     private int pendingChangedWindowId = -1;
     private final Runnable trailingWindowScanTask = () -> {
@@ -109,6 +111,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
                 lastScreenOffAtMs = now;
                 lastLockedAtMs = now;
                 wasKeyguardLocked = true;
+                cancelCopilotRecheck();
                 cancelTrailingWindowScan();
                 cancelPendingInterceptLaunch();
             } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
@@ -476,6 +479,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
 
     private void protectRecorderStart() {
         recorderGraceUntilMs = SystemClock.uptimeMillis() + 1500L;
+        cancelCopilotRecheck();
         cancelPendingInterceptLaunch();
         cancelTrailingWindowScan();
     }
@@ -501,6 +505,10 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             int changedId = event.getWindowId();
             if (Build.VERSION.SDK_INT >= 28) {
                 int ch = event.getWindowChanges();
+                if ((ch & AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0
+                        && pendingCopilotRecheck != null && changedId == pendingCopilotRecheck.id) {
+                    cancelCopilotRecheck();
+                }
                 pureRemoval = (ch != 0) && ((ch & ~AccessibilityEvent.WINDOWS_CHANGE_REMOVED) == 0);
                 if (pureRemoval && changedId >= 0 && changedId == lastInterceptedWinId
                         && OemProfileRegistry.detectCached(this).checkOriginOsPanel) {
@@ -547,7 +555,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         if (oem.checkOriginOsPanel) {
             if (OriginOsGuard.isSystemComponent(pkg)) return;
             if (oem.officialAssistantPkgs.contains(pkg)) {
-                handleOriginOsPanel(pkg, cls, event.getWindowId(), null, true);
+                handleOriginOsPanel(pkg, cls, event.getWindowId(), null, true, null);
                 return;
             }
         }
@@ -751,9 +759,17 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             AccessibilityNodeInfo root = null;
             try {
                 root = win.getRoot();
-                if (root == null) continue;
-                CharSequence pCs = root.getPackageName();
-                if (pCs == null || pCs.length() == 0) continue;
+                CharSequence pCs = root == null ? null : root.getPackageName();
+                if (pCs == null || pCs.length() == 0) {
+                    // 首帧可能只有窗口 ID。仅对刚出现的前台系统面板等待归属，不能据此拦截。
+                    if (oem.checkOriginOsPanel && (capturing || voiceInterceptOn)
+                            && winId == changedWindowId && isUntitledSystemPanel(win)
+                            && winBounds.intersect(0, 0, screenW, screenH)
+                            && isPanelSized(winBounds, screenW, screenH)) {
+                        copilotRecheckFor(winId).schedule();
+                    }
+                    continue;
+                }
                 String winPkg = pCs.toString();
                 if (RecorderGuard.matches(winPkg, winTitle)) {
                     if (win.isActive() || win.isFocused()) { protectRecorderStart(); return; }
@@ -767,8 +783,11 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
                     boolean foreground = win.isActive() || win.isFocused();
                     if (!foreground && (winId < 0 || winId != changedWindowId || !root.isVisibleToUser())) continue;
                     if (!winBounds.intersect(0, 0, screenW, screenH) || winBounds.height() < 16) continue;
-                    boolean circleSized = winBounds.width() >= screenW * 0.25f && winBounds.height() >= screenH * 0.12f;
-                    if (handleOriginOsPanel(winPkg, winTitle, winId, root, circleSized)) return;
+                    boolean circleSized = isPanelSized(winBounds, screenW, screenH);
+                    CopilotRecheck copilot = (capturing || voiceInterceptOn)
+                            && OriginOsGuard.COPILOT.equals(winPkg) && circleSized
+                            && isUntitledSystemPanel(win) ? copilotRecheckFor(winId) : null;
+                    if (handleOriginOsPanel(winPkg, winTitle, winId, root, circleSized, copilot)) return;
                     continue;
                 }
 
@@ -816,12 +835,104 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         }
     }
 
+    private static boolean isPanelSized(Rect bounds, int width, int height) {
+        return bounds.width() >= width * 0.25f && bounds.height() >= height * 0.12f;
+    }
+
+    private static boolean isUntitledSystemPanel(AccessibilityWindowInfo win) {
+        CharSequence title = win.getTitle();
+        return win.getId() >= 0 && win.getType() == AccessibilityWindowInfo.TYPE_SYSTEM
+                && win.isActive() && win.isFocused() && (title == null || title.length() == 0);
+    }
+
+    // OriginOS 7 的 CopilotPanelWindow 在无障碍侧没有标题，输入框可能在前 32 个节点之外。
+    // 只在已核验归属的窗口内按完整 ID 查询。
+    private static boolean hasListeningControl(AccessibilityNodeInfo root, String viewId) {
+        List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(viewId);
+        if (nodes == null) return false;
+        try {
+            for (AccessibilityNodeInfo n : nodes) {
+                if (n != null && n.isVisibleToUser()
+                        && OriginOsGuard.matchesRoot(OriginOsGuard.COPILOT, root.getWindowId(),
+                                n.getPackageName(), n.getWindowId())
+                        && OriginOsGuard.isListeningControl(viewId, n.getText(), n.getContentDescription())) {
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            for (AccessibilityNodeInfo n : nodes) recycleQuietly(n);
+        }
+    }
+
+    private CopilotRecheck copilotRecheckFor(int id) {
+        CopilotRecheck check = pendingCopilotRecheck;
+        return check != null && check.id == id && check.sameCapture() ? check : new CopilotRecheck(id);
+    }
+
+    private void cancelCopilotRecheck() {
+        if (pendingCopilotRecheck != null) {
+            handler.removeCallbacks(pendingCopilotRecheck);
+            pendingCopilotRecheck = null;
+        }
+    }
+
+    // 窗口先出现、聆听控件后渲染时不一定再发窗口事件。只复查同一个前台窗口。
+    private final class CopilotRecheck implements Runnable {
+        final int id;
+        final boolean capturing = isCapturing();
+        final long captureEnd = captureUntilMs;
+        int attempt;
+
+        CopilotRecheck(int id) { this.id = id; }
+
+        boolean sameCapture() {
+            return capturing == isCapturing() && captureEnd == captureUntilMs;
+        }
+
+        void schedule() {
+            if (this == pendingCopilotRecheck || attempt >= COPILOT_RETRY_DELAYS_MS.length) return;
+            cancelCopilotRecheck();
+            pendingCopilotRecheck = this;
+            handler.postDelayed(this, COPILOT_RETRY_DELAYS_MS[attempt++]);
+        }
+
+        @Override public void run() {
+            if (pendingCopilotRecheck != this) return;
+            pendingCopilotRecheck = null;
+            if (!running || !sameCapture() || isScreenOffOrJustLocked()) return;
+            try {
+                for (AccessibilityWindowInfo win : getWindows()) {
+                    if (win == null || win.getId() != id || !isUntitledSystemPanel(win)) continue;
+                    DisplayMetrics dm = getResources().getDisplayMetrics();
+                    Rect bounds = new Rect();
+                    win.getBoundsInScreen(bounds);
+                    if (!bounds.intersect(0, 0, dm.widthPixels, dm.heightPixels)
+                            || !isPanelSized(bounds, dm.widthPixels, dm.heightPixels)) return;
+                    AccessibilityNodeInfo root = win.getRoot();
+                    try {
+                        if (root == null || root.getPackageName() == null || root.getPackageName().length() == 0) {
+                            schedule();
+                            return;
+                        }
+                        handleOriginOsPanel(OriginOsGuard.COPILOT, "", id, root, true, this);
+                    } finally {
+                        recycleQuietly(root);
+                    }
+                    return;
+                }
+            } catch (RuntimeException ignored) {
+                // 窗口可能已在查询期间退出。
+            }
+        }
+    }
+
     /**
      * 小 V 的设置、桌面卡片和语音/圈搜面板共用包名。捕捉、窗口事件、浮层扫描均先核对面板，
-     * 避免旧自定义名单绕过判断。未识别时等待后续窗口事件，不退窗、不抢麦、不计入熔断。
+     * 避免旧自定义名单绕过判断。未识别时不退窗、不抢麦、不计入熔断。
      */
     private boolean handleOriginOsPanel(String pkg, String window, int id,
-                                        AccessibilityNodeInfo overlayRoot, boolean circleSized) {
+                                        AccessibilityNodeInfo overlayRoot, boolean circleSized, CopilotRecheck copilot) {
         boolean overlay = overlayRoot != null;
         boolean capturing = isCapturing();
         if (!capturing) {
@@ -844,9 +955,20 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             if (root == null || !OriginOsGuard.matchesRoot(pkg, id, root.getPackageName(), root.getWindowId())) {
                 return false;
             }
+            if (copilot != null && !root.isVisibleToUser()) {
+                if (voiceOn) copilot.schedule();
+                return false;
+            }
             if (panel == Panel.CHECK_CONTENT) {
-                for (AccessibilityNodeInfo n : collectVisibleNodes(root, 32)) {
-                    if (OriginOsGuard.isCirclePrompt(buildNodeMetaLower(n))) {
+                // 控件 ID 不可用时，额外节点只核对输入框的聆听提示，不匹配普通对话文本。
+                int visited = 0;
+                for (AccessibilityNodeInfo n : collectVisibleNodes(root, copilot == null ? 32 : 64)) {
+                    boolean extra = ++visited > 32;
+                    if (extra && !n.isEditable()) continue;
+                    if (copilot != null && !OriginOsGuard.matchesRoot(pkg, id, n.getPackageName(), n.getWindowId())) {
+                        continue;
+                    }
+                    if (!extra && OriginOsGuard.isCirclePrompt(buildNodeMetaLower(n))) {
                         panel = Panel.CIRCLE;
                         break;
                     }
@@ -854,6 +976,15 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
                             || OriginOsGuard.isListeningPrompt(n.getContentDescription())) panel = Panel.VOICE;
                 }
             }
+            if (panel == Panel.CHECK_CONTENT && copilot != null && voiceOn
+                    && (capturing || !RuleType.VOICE.isDisabled(this, pkg))) {
+                if (hasListeningControl(root, OriginOsGuard.VOICE_WAVE)
+                        || hasListeningControl(root, OriginOsGuard.VOICE_INPUT)) {
+                    panel = Panel.VOICE;
+                } else copilot.schedule();
+            }
+            if (panel != Panel.CHECK_CONTENT && pendingCopilotRecheck != null
+                    && pendingCopilotRecheck.id == id) cancelCopilotRecheck();
             if (!(panel == Panel.CIRCLE && circleOn) && !(panel == Panel.VOICE && voiceOn)) return false;
             if (capturing) {
                 recordCapturedPackage(pkg, window);
@@ -1012,6 +1143,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
     }
 
     private void recordCapturedPackage(String pkg, String cls) {
+        cancelCopilotRecheck();
         lastCapturedPkg = pkg;
         lastCapturedClass = cls == null ? "" : cls;
         captureUntilMs = 0L;
@@ -1699,6 +1831,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
     }
 
     private void cancelAllPending() {
+        cancelCopilotRecheck();
         upSlot.cancelPendingTimers();
         downSlot.cancelPendingTimers();
     }

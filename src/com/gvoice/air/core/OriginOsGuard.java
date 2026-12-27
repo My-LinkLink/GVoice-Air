@@ -7,6 +7,9 @@ import java.util.regex.Pattern;
 /** OriginOS 的控制中心、系统 AI 服务和小 V 语音面板会分别产生窗口事件。 */
 public final class OriginOsGuard {
     private static final Pattern VERSION = Pattern.compile("(?i)origin\\s*os\\s*v?(\\d+)");
+    public static final String COPILOT = "com.vivo.ai.copilot";
+    public static final String VOICE_WAVE = COPILOT + ":id/siv_icon_voice_wave";
+    public static final String VOICE_INPUT = COPILOT + ":id/siv_edit";
 
     public enum Panel { IGNORE, CHECK_CONTENT, VOICE, CIRCLE }
 
@@ -56,5 +59,11 @@ public final class OriginOsGuard {
         return s.equals("我在听") || s.equals("我在听…") || s.equals("我在听...")
                 || s.equals("正在聆听") || s.equals("正在聆听…") || s.equals("正在聆听...")
                 || s.equals("聆听中") || s.equals("请说") || s.equals("请讲");
+    }
+
+    /** 小 V 停止聆听后仍保留输入框和普通语音按钮，二者都不是唤醒证据。 */
+    public static boolean isListeningControl(String viewId, CharSequence text, CharSequence description) {
+        return VOICE_WAVE.equals(viewId) || (VOICE_INPUT.equals(viewId)
+                && (isListeningPrompt(text) || isListeningPrompt(description)));
     }
 }
