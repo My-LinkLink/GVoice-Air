@@ -880,7 +880,9 @@ public class MainActivity extends Activity implements LogStore.Listener {
             mode.setOnSelectListener(i -> Prefs.setAppVoiceMode(this, i));
             callModeRow.addView(mode, topMarginLp(8));
             TextView tip = new TextView(this);
-            tip.setText("后台和悬浮球需 Shizuku，接通后自动回原应用。点球返回通话，长按隐藏。");
+            tip.setText(Build.VERSION.SDK_INT >= 34
+                    ? "后台和悬浮球使用 Shizuku 临时副屏，需开启 ChatGPT「后台对话」。点球返回通话，长按隐藏。设备不支持时可选「留在应用」。"
+                    : "后台和悬浮球需 Shizuku，接通后自动回原应用。点球返回通话，长按隐藏。");
             tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             tip.setTextColor(theme.textSecondary);
             callModeRow.addView(tip, topMarginLp(6));

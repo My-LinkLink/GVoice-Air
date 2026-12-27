@@ -36,7 +36,7 @@ public final class AppVoiceReturn {
     private ComponentName origin;
     private int callId;
 
-    private static Object bind(String name, Class<?> api) throws ReflectiveOperationException {
+    static Object bind(String name, Class<?> api) throws ReflectiveOperationException {
         IBinder remote = SystemServiceHelper.getSystemService(name);
         if (remote == null) throw new IllegalStateException(name);
         return Class.forName(api.getName() + "$Stub").getMethod("asInterface", IBinder.class)
@@ -66,6 +66,28 @@ public final class AppVoiceReturn {
         return (List<RunningTaskInfo>) getTasks.invoke(tasks, count, false, false, Display.DEFAULT_DISPLAY);
     }
 
+    private boolean onOrigin() throws ReflectiveOperationException {
+        List<RunningTaskInfo> list = top(1);
+        return !list.isEmpty() && isOrigin(list.get(0));
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean onVoiceDisplay(int display) {
+        try {
+            if (display <= 0 || !ready() || !onOrigin()) return false;
+            List<RunningTaskInfo> list = (List<RunningTaskInfo>) getTasks.invoke(tasks, 1, false, false, display);
+            if (list.isEmpty()) return callId == 0;
+            RunningTaskInfo task = list.get(0);
+            if (!valid(task) || !host.equals(task.topActivity.getPackageName())
+                    || !(host + ".MainActivity").equals(task.topActivity.getClassName())
+                    || task.taskId == originId || (callId != 0 && task.taskId != callId)) return false;
+            callId = task.taskId;
+            return true;
+        } catch (Exception | LinkageError ignored) {
+            return false;
+        }
+    }
+
     private static boolean valid(RunningTaskInfo task) throws ReflectiveOperationException {
         return task != null && task.taskId > 0 && task.isRunning && task.topActivity != null
                 && TaskInfo.class.getField("userId").getInt(task) == 0;
@@ -83,7 +105,10 @@ public final class AppVoiceReturn {
         }
         try {
             AppVoiceReturn route = new AppVoiceReturn(service, target, mode);
-            if (route.micActive()) return null;
+            if (route.micActive()) {
+                trace.append("目标已在使用麦克风; ");
+                return null;
+            }
             List<RunningTaskInfo> list = route.top(1);
             if (list.isEmpty() || !valid(list.get(0))) return null;
             RunningTaskInfo top = list.get(0);
@@ -111,6 +136,51 @@ public final class AppVoiceReturn {
 
     private boolean isOrigin(RunningTaskInfo task) throws ReflectiveOperationException {
         return valid(task) && task.taskId == originId && origin.equals(task.topActivity);
+    }
+
+    public enum Start { UNSUPPORTED, CONNECTED, CANCELLED, UNCONFIRMED }
+
+    /** 只在 ChatGPT 声明支持嵌入且已有麦克风权限时启动。副屏上不操作授权或登录。 */
+    public Start startInBackground(StringBuilder trace) {
+        if (!Prefs.TARGET_CHATGPT_APP_VOICE.equals(target)) return Start.UNSUPPORTED;
+        try {
+            try (ChatVoiceDisplay session = new ChatVoiceDisplay(service)) {
+                if (!session.supported()) return Start.UNSUPPORTED;
+                if (!ready() || !onOrigin() || micActive()) return Start.CANCELLED;
+                int id = session.create(trace);
+                if (id <= 0) return Start.CANCELLED;
+                if (!ready() || !onOrigin() || !session.launch(id)) return Start.CANCELLED;
+                trace.append("副屏启动=").append(SystemClock.elapsedRealtime() - created).append("ms; ");
+                AppVoiceSession voice = new AppVoiceSession(target);
+                AppVoiceSession.Result result = voice.awaitOnDisplay(id, () -> onVoiceDisplay(id));
+                trace.append("副屏控件=").append(result).append(" @")
+                        .append(SystemClock.elapsedRealtime() - created).append("ms; ");
+                if (result != AppVoiceSession.Result.IN_CALL || !voice.startedHere() || callId <= 0) {
+                    return result == AppVoiceSession.Result.CANCELLED ? Start.CANCELLED : Start.UNCONFIRMED;
+                }
+                long until = Math.min(created + 8500L, SystemClock.elapsedRealtime() + 3200L);
+                while (onVoiceDisplay(id) && !micActive() && SystemClock.elapsedRealtime() < until) {
+                    Thread.sleep(55L);
+                }
+                if (!onVoiceDisplay(id) || !micActive()) return Start.UNCONFIRMED;
+                trace.append("麦克风=").append(SystemClock.elapsedRealtime() - created).append("ms; ");
+                // 首次音频路由切换时可能只有很短的一次录音占用。
+                Thread.sleep(230L);
+                if (!onVoiceDisplay(id) || !micActive()) return Start.UNCONFIRMED;
+            }
+            // 释放副屏后确认通话仍在后台，不切换或重新拉起用户的任务。
+            Thread.sleep(180L);
+            if (!ready() || !micActive() || !onOrigin()) return Start.UNCONFIRMED;
+            origin = null;
+            if (mode == Prefs.CALL_BUBBLE) service.voiceBubble.show(this, true);
+            return Start.CONNECTED;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception | LinkageError e) {
+            Throwable reason = e.getCause() == null ? e : e.getCause();
+            trace.append("副屏异常 ").append(reason.getClass().getSimpleName()).append("; ");
+        }
+        return Start.CANCELLED;
     }
 
     public boolean resumeAfterCall(StringBuilder trace) {

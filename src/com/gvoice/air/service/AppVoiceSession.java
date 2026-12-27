@@ -5,14 +5,18 @@ import android.content.Context;
 import android.graphics.Rect;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.util.SparseArray;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import com.gvoice.air.core.AppVoiceControls;
 import com.gvoice.air.core.AppVoiceControls.Panel;
 import com.gvoice.air.core.Prefs;
 import com.gvoice.air.engine.AssistantSetupHelper;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BooleanSupplier;
 
-/** 只在一次应用内语音请求期间检查前台窗口，不注册常驻扫描或手势。 */
+/** 只在本次语音请求期间检查目标窗口，不注册常驻扫描或手势。 */
 public final class AppVoiceSession {
     public enum Result { IN_CALL, MANUAL, UNCONFIRMED, CANCELLED, NO_OVERLAY, SHARE_REQUESTED }
 
@@ -25,6 +29,8 @@ public final class AppVoiceSession {
     private boolean entered;
     private boolean attempted;
     private long deadline;
+    private int displayId;
+    private BooleanSupplier displayReady;
 
     public AppVoiceSession(String target) {
         this.target = target;
@@ -37,6 +43,14 @@ public final class AppVoiceSession {
 
     public String overlayStatus() {
         return status;
+    }
+
+    Result awaitOnDisplay(int id, BooleanSupplier allowed) {
+        if (id <= 0 || allowed == null || service == null
+                || !Prefs.TARGET_CHATGPT_APP_VOICE.equals(target)) return Result.CANCELLED;
+        displayId = id;
+        displayReady = allowed;
+        return awaitCall();
     }
 
     /** 先记录原窗口。用户手动离开、锁屏或取消系统授权时，不能再打开第二个入口。 */
@@ -93,7 +107,7 @@ public final class AppVoiceSession {
                 if (panel != Panel.APP && !entered && SystemClock.elapsedRealtime() - started >= 2200L) {
                     return Result.NO_OVERLAY;
                 }
-                Thread.sleep(160L);
+                Thread.sleep(displayId > 0 ? 65L : 160L);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -107,12 +121,37 @@ public final class AppVoiceSession {
 
     private boolean ready() {
         return service == VolumeKeyAccessibilityService.connectedInstance() && canStart(service)
-                && !Thread.currentThread().isInterrupted() && SystemClock.elapsedRealtime() < deadline;
+                && !Thread.currentThread().isInterrupted() && SystemClock.elapsedRealtime() < deadline
+                && (displayReady == null || displayReady.getAsBoolean());
+    }
+
+    // 副屏上只允许本次启动的单个应用窗口。不得回退到主屏，也不读取其他屏幕的控件。
+    private AccessibilityNodeInfo targetRoot() {
+        if (displayId == 0) return service.getRootInActiveWindow();
+        SparseArray<List<AccessibilityWindowInfo>> all = service.getWindowsOnAllDisplays();
+        if (all == null) return null;
+        try {
+            List<AccessibilityWindowInfo> windows = all.get(displayId);
+            if (windows == null) return null;
+            AccessibilityWindowInfo app = null;
+            for (AccessibilityWindowInfo w : windows) {
+                if (w.getDisplayId() != displayId) return null;
+                if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    if (app != null) return null;
+                    app = w;
+                } else if (w.isFocused()) return null;
+            }
+            return app == null ? null : app.getRoot();
+        } finally {
+            for (int i = 0; i < all.size(); i++) {
+                for (AccessibilityWindowInfo w : all.valueAt(i)) w.recycle();
+            }
+        }
     }
 
     /** null 表示界面还在加载。只检查控件描述，不读取输入框或消息正文。 */
     private Result inspect() {
-        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        AccessibilityNodeInfo root = targetRoot();
         if (root == null) return null;
         ArrayList<AccessibilityNodeInfo> nodes = new ArrayList<>();
         nodes.add(root);
@@ -122,7 +161,7 @@ public final class AppVoiceSession {
             boolean host = panel == Panel.APP ? isHost(target, owner)
                     : owner != null && AssistantSetupHelper.PKG_GOOGLE.contentEquals(owner);
             if (!host) {
-                if (entered || (panel != Panel.APP && previousWindow >= 0 && window != previousWindow)) {
+                if (displayId > 0 || entered || (panel != Panel.APP && previousWindow >= 0 && window != previousWindow)) {
                     return Result.CANCELLED;
                 }
                 return null;
@@ -167,7 +206,7 @@ public final class AppVoiceSession {
                                     panel == Panel.APP ? null : start.getViewIdResourceName()) || !button.refresh()
                             || !eligible(button, owner, window) || !button.isClickable()
                             || !inToolbar(root, anchor, start, button)) return null;
-                    AccessibilityNodeInfo current = service.getRootInActiveWindow();
+                    AccessibilityNodeInfo current = targetRoot();
                     if (current == null) return Result.CANCELLED;
                     nodes.add(current);
                     if (!ready() || current.getWindowId() != window

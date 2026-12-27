@@ -332,12 +332,33 @@ public final class GoogleTriggerEngine {
             }
         }
         if (pkg.isEmpty()) return finishFail(source, name, "请先安装对应应用", trace, t0);
-        boolean rootReady = isRootActive(ctx);
+        boolean backgroundOnly = !gemini && Build.VERSION.SDK_INT >= 34
+                && Prefs.getAppVoiceMode(ctx) != Prefs.CALL_FOREGROUND;
         AppVoiceReturn previous = gemini ? null : AppVoiceReturn.capture(ctx, item.id, trace);
+        // 已有通话、授权丢失或前台任务不明时，后台入口不能再启动主屏 Activity。
+        if (backgroundOnly && previous == null) {
+            return finishFail(source, name, "未启动新通话，请检查现有通话、无障碍和 Shizuku", trace, t0);
+        }
+        if (previous != null) {
+            switch (previous.startInBackground(trace)) {
+                case CONNECTED:
+                    return finishOk(source, name, "后台通话已接通", trace, t0);
+                case CANCELLED:
+                    return finishFail(source, name, "后台启动已取消", trace, t0);
+                case UNCONFIRMED:
+                    return finishFail(source, name, "未确认后台通话，请检查 ChatGPT 和后台对话设置", trace, t0);
+                case UNSUPPORTED:
+                    if (backgroundOnly) {
+                        return finishFail(source, name, "请检查麦克风授权，或选择「留在应用」", trace, t0);
+                    }
+                    trace.append("暂不支持副屏，使用应用入口; ");
+                    break;
+            }
+        }
         Intent intent = buildLaunchIntent(ctx, pkg);
         if (previous != null) intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
         if (!AppVoiceSession.canStart(ctx) || !launchActivityRobust(ctx, intent, pkg,
-                fromBackground, rootReady, "应用主界面", trace)) {
+                fromBackground, isRootActive(ctx), "应用主界面", trace)) {
             return finishFail(source, name, "未打开应用", trace, t0);
         }
         if (Looper.myLooper() != Looper.getMainLooper() && VolumeKeyAccessibilityService.isRunning()) {

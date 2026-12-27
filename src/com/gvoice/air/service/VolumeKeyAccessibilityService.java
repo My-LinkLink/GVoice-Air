@@ -83,6 +83,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
 
     final VoiceCallBubble voiceBubble = new VoiceCallBubble(this, handler, bgExec);
     private boolean inspectingGemini;
+    private boolean inspectingVoiceDisplay;
     private volatile String foregroundPkg = "";
     private volatile long lastInterceptAtMs = 0L;
     private volatile long lastWindowScanAtMs = 0L;
@@ -207,6 +208,14 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         handler.post(() -> {
             if (instance != this || !running) return;
             inspectingGemini = enabled;
+            applyDynamicServiceInfo();
+        });
+    }
+
+    void setVoiceDisplayInspection(boolean enabled) {
+        handler.post(() -> {
+            if (instance != this || !running) return;
+            inspectingVoiceDisplay = enabled;
             applyDynamicServiceInfo();
         });
     }
@@ -445,7 +454,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             if (needKeyFilter) {
                 desiredFlags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
             }
-            if (needOverlayScan) {
+            if (needOverlayScan || inspectingVoiceDisplay) {
                 desiredFlags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             }
             if (inspectingGemini) {
@@ -466,6 +475,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
     public boolean onUnbind(android.content.Intent intent) {
         running = false;
         inspectingGemini = false;
+        inspectingVoiceDisplay = false;
         voiceBubble.hide();
         if (instance == this) instance = null;
         museInspecting = false;
