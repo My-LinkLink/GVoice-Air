@@ -7,17 +7,21 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 import com.gvoice.air.core.AppVoiceControls;
+import com.gvoice.air.core.AppVoiceControls.Panel;
 import com.gvoice.air.core.Prefs;
 import com.gvoice.air.engine.AssistantSetupHelper;
 import java.util.ArrayList;
 
 /** 只在一次应用内语音请求期间检查前台窗口，不注册常驻扫描或手势。 */
 public final class AppVoiceSession {
-    public enum Result { IN_CALL, MANUAL, UNCONFIRMED, CANCELLED }
+    public enum Result { IN_CALL, MANUAL, UNCONFIRMED, CANCELLED, NO_OVERLAY, SHARE_REQUESTED }
 
     private static final int MAX_NODES = 480;
     private final String target;
     private final VolumeKeyAccessibilityService service;
+    private Panel panel = Panel.APP;
+    private int previousWindow = -1;
+    private String status = "等待浮层";
     private boolean entered;
     private boolean attempted;
     private long deadline;
@@ -25,6 +29,35 @@ public final class AppVoiceSession {
     public AppVoiceSession(String target) {
         this.target = target;
         this.service = VolumeKeyAccessibilityService.connectedInstance();
+    }
+
+    public boolean startedHere() {
+        return attempted;
+    }
+
+    public String overlayStatus() {
+        return status;
+    }
+
+    /** 先记录原窗口。用户手动离开、锁屏或取消系统授权时，不能再打开第二个入口。 */
+    public Result openGeminiOverlay(boolean share, java.util.function.BooleanSupplier launch) {
+        if (service == null || !Prefs.TARGET_GEMINI_LIVE.equals(target)) return Result.NO_OVERLAY;
+        panel = share ? Panel.SHARE : Panel.LIVE;
+        AccessibilityNodeInfo before = service.getRootInActiveWindow();
+        if (before != null) {
+            previousWindow = before.getWindowId();
+            before.recycle();
+        }
+        service.setGeminiInspection(true);
+        try {
+            if (!canStart(service) || service != VolumeKeyAccessibilityService.connectedInstance()) {
+                return Result.CANCELLED;
+            }
+            if (!launch.getAsBoolean()) return Result.NO_OVERLAY;
+            return awaitCall();
+        } finally {
+            service.setGeminiInspection(false);
+        }
     }
 
     public static boolean canStart(Context context) {
@@ -50,12 +83,16 @@ public final class AppVoiceSession {
 
     public Result awaitCall() {
         if (service == null) return Result.MANUAL;
-        deadline = SystemClock.elapsedRealtime() + 4500L;
+        long started = SystemClock.elapsedRealtime();
+        deadline = started + (panel == Panel.LIVE ? 11000L : 4500L);
         try {
             while (SystemClock.elapsedRealtime() < deadline) {
                 if (!ready()) return Result.CANCELLED;
                 Result result = inspect();
                 if (result != null) return result;
+                if (panel != Panel.APP && !entered && SystemClock.elapsedRealtime() - started >= 2200L) {
+                    return Result.NO_OVERLAY;
+                }
                 Thread.sleep(160L);
             }
         } catch (InterruptedException e) {
@@ -82,10 +119,18 @@ public final class AppVoiceSession {
         try {
             CharSequence owner = root.getPackageName();
             int window = root.getWindowId();
-            if (!isHost(target, owner)) return entered ? Result.CANCELLED : null;
+            boolean host = panel == Panel.APP ? isHost(target, owner)
+                    : owner != null && AssistantSetupHelper.PKG_GOOGLE.contentEquals(owner);
+            if (!host) {
+                if (entered || (panel != Panel.APP && previousWindow >= 0 && window != previousWindow)) {
+                    return Result.CANCELLED;
+                }
+                return null;
+            }
             if (window < 0) return null;
             entered = true;
-            AppVoiceControls controls = new AppVoiceControls(Prefs.TARGET_CHATGPT_APP_VOICE.equals(target));
+            AppVoiceControls controls = new AppVoiceControls(Prefs.TARGET_CHATGPT_APP_VOICE.equals(target), panel);
+            int ids = 0;
             AccessibilityNodeInfo start = null;
             AccessibilityNodeInfo anchor = null;
             for (int i = 0; i < nodes.size(); i++) {
@@ -93,7 +138,9 @@ public final class AppVoiceSession {
                 if (node.getWindowId() != window || !owner.equals(node.getPackageName())
                         || node.isEditable() || node.isPassword()) continue;
                 if (node.isVisibleToUser()) {
-                    AppVoiceControls.Role role = controls.observe(node.getContentDescription());
+                    String id = panel == Panel.APP ? null : node.getViewIdResourceName();
+                    if (id != null) ids++;
+                    AppVoiceControls.Role role = controls.observe(node.getContentDescription(), id);
                     if (role == AppVoiceControls.Role.START) start = node;
                     if (role == AppVoiceControls.Role.ANCHOR) anchor = node;
                 }
@@ -105,6 +152,9 @@ public final class AppVoiceSession {
                 }
             }
             AppVoiceControls.Action action = controls.action();
+            if (panel != Panel.APP) {
+                status = controls.overlayStatus() + " 节点=" + nodes.size() + " 标识=" + ids;
+            }
             if (action == AppVoiceControls.Action.IN_CALL) return Result.IN_CALL;
             if (attempted || action != AppVoiceControls.Action.START || start == null || anchor == null) return null;
             // Compose 图标的描述与点击动作可能分布在不同层。只向上寻找同窗口的按钮。
@@ -113,7 +163,8 @@ public final class AppVoiceSession {
                 if (!eligible(button, owner, window)) return null;
                 if (button.isClickable()) {
                     if (!start.refresh() || !eligible(start, owner, window)
-                            || !controls.isStart(start.getContentDescription()) || !button.refresh()
+                            || !controls.isStart(start.getContentDescription(),
+                                    panel == Panel.APP ? null : start.getViewIdResourceName()) || !button.refresh()
                             || !eligible(button, owner, window) || !button.isClickable()
                             || !inToolbar(root, anchor, start, button)) return null;
                     AccessibilityNodeInfo current = service.getRootInActiveWindow();
@@ -121,8 +172,15 @@ public final class AppVoiceSession {
                     nodes.add(current);
                     if (!ready() || current.getWindowId() != window
                             || !owner.equals(current.getPackageName())) return Result.CANCELLED;
+                    if (panel == Panel.SHARE && (!Prefs.requestGeminiScreenShare(service)
+                            || !target.equals(Prefs.getInterceptReplaceTarget(service)))) return Result.CANCELLED;
                     attempted = true;
-                    if (!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return Result.MANUAL;
+                    if (!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        status += " 点击未受理";
+                        return Result.MANUAL;
+                    }
+                    // 只请求 Google 自己的共享流程，系统授权页和范围选择不参与扫描。
+                    if (panel == Panel.SHARE) return Result.SHARE_REQUESTED;
                     deadline = SystemClock.elapsedRealtime() + 3000L;
                     return null;
                 }
@@ -137,13 +195,19 @@ public final class AppVoiceSession {
     }
 
     // 图标和导航菜单（ChatGPT）或添加附件（Gemini）必须在同一行，不能误点消息列表。
-    private static boolean inToolbar(AccessibilityNodeInfo root, AccessibilityNodeInfo anchor,
+    private boolean inToolbar(AccessibilityNodeInfo root, AccessibilityNodeInfo anchor,
                                      AccessibilityNodeInfo start, AccessibilityNodeInfo button) {
         Rect window = new Rect(), bar = new Rect(), icon = new Rect(), hit = new Rect();
         root.getBoundsInScreen(window);
         anchor.getBoundsInScreen(bar);
         start.getBoundsInScreen(icon);
         button.getBoundsInScreen(hit);
+        if (panel == Panel.SHARE) {
+            return !icon.isEmpty() && !bar.isEmpty() && icon.bottom <= bar.top
+                    && bar.top - icon.bottom <= window.height() / 4
+                    && window.contains(icon.centerX(), icon.centerY()) && hit.contains(icon.centerX(), icon.centerY())
+                    && hit.width() <= window.width() && hit.height() <= window.height() / 5;
+        }
         return !icon.isEmpty() && !bar.isEmpty() && icon.top < bar.bottom && bar.top < icon.bottom
                 && window.contains(icon.centerX(), icon.centerY()) && hit.contains(icon.centerX(), icon.centerY())
                 && hit.width() <= window.width() / 2 && hit.height() <= window.height() / 3;

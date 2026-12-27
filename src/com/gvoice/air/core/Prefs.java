@@ -190,6 +190,29 @@ public final class Prefs {
         return TARGET_CHATGPT_APP_VOICE.equals(targetId) || TARGET_GEMINI_LIVE.equals(targetId);
     }
 
+    public static final int CALL_FOREGROUND = 0;
+    public static final int CALL_BACKGROUND = 1;
+    public static final int CALL_BUBBLE = 2;
+
+    public static int getAppVoiceMode(Context ctx) {
+        int mode = sp(ctx).getInt("app_voice_mode", CALL_BUBBLE);
+        return mode == CALL_BACKGROUND || mode == CALL_BUBBLE ? mode : CALL_FOREGROUND;
+    }
+
+    public static void setAppVoiceMode(Context ctx, int mode) {
+        if (mode >= CALL_FOREGROUND && mode <= CALL_BUBBLE) {
+            sp(ctx).edit().putInt("app_voice_mode", mode).apply();
+        }
+    }
+
+    public static boolean requestGeminiScreenShare(Context ctx) {
+        return sp(ctx).getBoolean("gemini_live_share", true);
+    }
+
+    public static void setGeminiScreenShare(Context ctx, boolean request) {
+        sp(ctx).edit().putBoolean("gemini_live_share", request).apply();
+    }
+
     public static boolean isGoogleTarget(String targetId) {
         return TARGET_GOOGLE_VOICE.equals(targetId)
                 || TARGET_GEMINI_APP.equals(targetId)

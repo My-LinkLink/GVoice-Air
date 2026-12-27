@@ -1,0 +1,167 @@
+package com.gvoice.air.service;
+
+import android.app.ActivityManager.RunningTaskInfo;
+import android.app.AppOpsManager;
+import android.app.TaskInfo;
+import android.content.ComponentName;
+import android.content.Context;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.os.UserHandle;
+import android.view.Display;
+import com.gvoice.air.core.Prefs;
+import com.gvoice.air.core.ShizukuBridge;
+import com.gvoice.air.engine.AssistantSetupHelper;
+import java.lang.reflect.Method;
+import java.util.List;
+import rikka.shizuku.SystemServiceHelper;
+
+/** 一次应用内通话的返回路径。只切换已有任务，不重开原应用，也不模拟返回键或桌面手势。 */
+public final class AppVoiceReturn {
+    private final VolumeKeyAccessibilityService service;
+    private final String target;
+    private final String host;
+    private final int uid;
+    private final int mode;
+    private final Object tasks;
+    private final Object ops;
+    private final Method getTasks;
+    private final Method setFocus;
+    private final Method isActive;
+    private final int micOp;
+    private final long created = SystemClock.elapsedRealtime();
+    private int originId;
+    private ComponentName origin;
+    private int callId;
+
+    private static Object bind(String name, Class<?> api) throws ReflectiveOperationException {
+        IBinder remote = SystemServiceHelper.getSystemService(name);
+        if (remote == null) throw new IllegalStateException(name);
+        return Class.forName(api.getName() + "$Stub").getMethod("asInterface", IBinder.class)
+                .invoke(null, ShizukuBridge.wrapBinder(remote));
+    }
+
+    private AppVoiceReturn(VolumeKeyAccessibilityService service, String target, int mode) throws Exception {
+        this.service = service;
+        this.target = target;
+        this.mode = mode;
+        host = Prefs.TARGET_CHATGPT_APP_VOICE.equals(target)
+                ? AssistantSetupHelper.PKG_CHATGPT : AssistantSetupHelper.PKG_GOOGLE;
+        uid = service.getPackageManager().getPackageUid(host, 0);
+        Class<?> taskApi = Class.forName("android.app.IActivityTaskManager");
+        tasks = bind("activity_task", taskApi);
+        getTasks = taskApi.getMethod("getTasks", int.class, boolean.class, boolean.class, int.class);
+        setFocus = taskApi.getMethod("setFocusedTask", int.class);
+        Class<?> opApi = Class.forName("com.android.internal.app.IAppOpsService");
+        ops = bind("appops", opApi);
+        isActive = opApi.getMethod("isOperationActive", int.class, int.class, String.class);
+        micOp = AppOpsManager.class.getField("OP_RECORD_AUDIO").getInt(null);
+    }
+
+    /** 只查询主屏最上方的一至两个任务，丢弃 Intent 附加数据。 */
+    @SuppressWarnings("unchecked")
+    private List<RunningTaskInfo> top(int count) throws ReflectiveOperationException {
+        return (List<RunningTaskInfo>) getTasks.invoke(tasks, count, false, false, Display.DEFAULT_DISPLAY);
+    }
+
+    private static boolean valid(RunningTaskInfo task) throws ReflectiveOperationException {
+        return task != null && task.taskId > 0 && task.isRunning && task.topActivity != null
+                && TaskInfo.class.getField("userId").getInt(task) == 0;
+    }
+
+    public static AppVoiceReturn capture(Context ctx, String target, StringBuilder trace) {
+        if (Build.VERSION.SDK_INT < 33 || !Prefs.isAppVoiceTarget(target)
+                || Looper.myLooper() == Looper.getMainLooper()) return null;
+        int mode = Prefs.getAppVoiceMode(ctx);
+        VolumeKeyAccessibilityService service = VolumeKeyAccessibilityService.connectedInstance();
+        if (mode == Prefs.CALL_FOREGROUND || service == null || !AppVoiceSession.canStart(service)) return null;
+        if (!ShizukuBridge.isGranted() || !android.os.Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0))) {
+            trace.append("后台通话需主用户授权 Shizuku; ");
+            return null;
+        }
+        try {
+            AppVoiceReturn route = new AppVoiceReturn(service, target, mode);
+            if (route.micActive()) return null;
+            List<RunningTaskInfo> list = route.top(1);
+            if (list.isEmpty() || !valid(list.get(0))) return null;
+            RunningTaskInfo top = list.get(0);
+            String pkg = top.topActivity.getPackageName();
+            if (AppVoiceSession.isHost(target, pkg) || "com.android.systemui".equals(pkg)
+                    || "com.gvoice.air.QuickTriggerActivity".equals(top.topActivity.getClassName())) return null;
+            route.originId = top.taskId;
+            route.origin = top.topActivity;
+            return route;
+        } catch (Exception | LinkageError e) {
+            trace.append("无法记录原任务 ").append(e.getClass().getSimpleName()).append("; ");
+            return null;
+        }
+    }
+
+    private boolean ready() {
+        return service == VolumeKeyAccessibilityService.connectedInstance()
+                && AppVoiceSession.canStart(service) && !Thread.currentThread().isInterrupted()
+                && ShizukuBridge.isGranted();
+    }
+
+    private boolean micActive() throws ReflectiveOperationException {
+        return Boolean.TRUE.equals(isActive.invoke(ops, micOp, uid, host));
+    }
+
+    private boolean isOrigin(RunningTaskInfo task) throws ReflectiveOperationException {
+        return valid(task) && task.taskId == originId && origin.equals(task.topActivity);
+    }
+
+    public boolean resumeAfterCall(StringBuilder trace) {
+        try {
+            // 界面可能早于录音启动。只在本次请求、用户未切走且目标已使用麦克风时返回。
+            long end = Math.min(created + 9000L, SystemClock.elapsedRealtime() + 2200L);
+            while (ready() && SystemClock.elapsedRealtime() < end) {
+                List<RunningTaskInfo> list = top(2);
+                if (list.size() < 2 || !isOrigin(list.get(1)) || !valid(list.get(0))
+                        || !host.equals(list.get(0).topActivity.getPackageName())) {
+                    trace.append("任务已变化，取消自动返回; ");
+                    return false;
+                }
+                if (micActive() && ready()) {
+                    callId = list.get(0).taskId;
+                    setFocus.invoke(tasks, originId);
+                    for (int i = 0; i < 7 && ready(); i++) {
+                        Thread.sleep(90L);
+                        List<RunningTaskInfo> now = top(1);
+                        if (!now.isEmpty() && isOrigin(now.get(0)) && ready() && micActive()) {
+                            origin = null;
+                            if (mode == Prefs.CALL_BUBBLE) {
+                                service.voiceBubble.show(this, Prefs.TARGET_CHATGPT_APP_VOICE.equals(target));
+                            }
+                            return true;
+                        }
+                    }
+                    trace.append("未确认原任务或麦克风状态; ");
+                    return false;
+                }
+                Thread.sleep(100L);
+            }
+            trace.append("未确认麦克风，保留当前界面; ");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception | LinkageError e) {
+            trace.append("未能返回原应用 ").append(e.getClass().getSimpleName()).append("; ");
+        }
+        return false;
+    }
+
+    // 只允许回到这次仍在进行的通话。任务消失时不发送启动 Intent，也不会重新打开麦克风。
+    boolean inBackground(boolean bringForward) {
+        try {
+            if (!ready() || !micActive()) return false;
+            List<RunningTaskInfo> list = top(1);
+            if (list.isEmpty() || !valid(list.get(0)) || list.get(0).taskId == callId) return false;
+            if (bringForward && ready()) setFocus.invoke(tasks, callId);
+            return true;
+        } catch (Exception | LinkageError e) {
+            return false;
+        }
+    }
+}

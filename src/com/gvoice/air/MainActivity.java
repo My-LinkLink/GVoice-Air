@@ -100,6 +100,8 @@ public class MainActivity extends Activity implements LogStore.Listener {
     private IconButtonHandle heroCtsBtn;
     private TextView heroModelValueBadge;
     private TextView heroStatusView;
+    private LinearLayout callModeRow;
+    private LinearLayout geminiShareRow;
     private final Map<String, TextView> heroAiChips = new HashMap<>();
 
     // 功能页 Root 模式（系统层直改）卡片引用
@@ -812,6 +814,7 @@ public class MainActivity extends Activity implements LogStore.Listener {
                         v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                         Prefs.setInterceptReplaceTarget(this, item.id);
                         syncPrimaryAiViews();
+                        if (Prefs.isAppVoiceTarget(item.id)) modelBar.performClick();
                         heroStatusView.setText(Prefs.isAppVoiceTarget(item.id) ? item.desc
                                 : "已切换默认 AI 为「" + item.shortName + "」，点击上方主按钮或手势即可唤起");
                         heroStatusView.setTextColor(theme.accent);
@@ -869,6 +872,38 @@ public class MainActivity extends Activity implements LogStore.Listener {
                     theme.textSecondary, 14f));
         });
 
+        if (Build.VERSION.SDK_INT >= 33) {
+            callModeRow = new LinearLayout(this);
+            callModeRow.setOrientation(LinearLayout.VERTICAL);
+            GlassUiKit.PillSegmentView mode = new GlassUiKit.PillSegmentView(this, theme,
+                    new String[]{"留在应用", "直接后台", "悬浮球"}, Prefs.getAppVoiceMode(this));
+            mode.setOnSelectListener(i -> Prefs.setAppVoiceMode(this, i));
+            callModeRow.addView(mode, topMarginLp(8));
+            TextView tip = new TextView(this);
+            tip.setText("后台和悬浮球需 Shizuku，接通后自动回原应用。点球返回通话，长按隐藏。");
+            tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            tip.setTextColor(theme.textSecondary);
+            callModeRow.addView(tip, topMarginLp(6));
+            callModeRow.setVisibility(Prefs.TARGET_CHATGPT_APP_VOICE.equals(initialTarget) ? View.VISIBLE : View.GONE);
+            card.addView(callModeRow);
+        }
+        geminiShareRow = new LinearLayout(this);
+        geminiShareRow.setOrientation(LinearLayout.VERTICAL);
+        GlassUiKit.AppleSwitchView shareSwitch = addSwitchRow(geminiShareRow, "共享整个屏幕",
+                "唤醒时请求与 Gemini Live 共享屏幕，需在系统中确认。关闭后只启动语音。",
+                Prefs.requestGeminiScreenShare(this), v -> Prefs.setGeminiScreenShare(this, v));
+        shareSwitch.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(view, info);
+                info.setClassName("android.widget.Switch");
+                info.setContentDescription("Gemini Live 共享整个屏幕");
+                info.setCheckable(true);
+                info.setChecked(shareSwitch.isChecked());
+            }
+        });
+        geminiShareRow.setVisibility(Prefs.TARGET_GEMINI_LIVE.equals(initialTarget) ? View.VISIBLE : View.GONE);
+        card.addView(geminiShareRow);
+
         heroStatusView = new TextView(this);
         heroStatusView.setText("点上方「切换」展开本机 " + selectable.size() + " 个 AI 模型，长按模型胶囊可直接试唤。");
         heroStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -891,6 +926,12 @@ public class MainActivity extends Activity implements LogStore.Listener {
 
     private void syncPrimaryAiViews() {
         String primaryId = Prefs.getInterceptReplaceTarget(this);
+        if (callModeRow != null) {
+            callModeRow.setVisibility(Prefs.TARGET_CHATGPT_APP_VOICE.equals(primaryId) ? View.VISIBLE : View.GONE);
+        }
+        if (geminiShareRow != null) {
+            geminiShareRow.setVisibility(Prefs.TARGET_GEMINI_LIVE.equals(primaryId) ? View.VISIBLE : View.GONE);
+        }
         String shortName = AiTargetCatalog.shortName(primaryId);
         boolean showCts = shouldShowSecondaryCtsButton(primaryId);
         if (heroPrimaryBtn != null) {

@@ -81,6 +81,8 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
         return t;
     });
 
+    final VoiceCallBubble voiceBubble = new VoiceCallBubble(this, handler, bgExec);
+    private boolean inspectingGemini;
     private volatile String foregroundPkg = "";
     private volatile long lastInterceptAtMs = 0L;
     private volatile long lastWindowScanAtMs = 0L;
@@ -109,6 +111,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             String act = intent.getAction();
             long now = SystemClock.uptimeMillis();
             if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                voiceBubble.hide();
                 lastScreenOffAtMs = now;
                 lastLockedAtMs = now;
                 wasKeyguardLocked = true;
@@ -198,6 +201,14 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
 
     static VolumeKeyAccessibilityService connectedInstance() {
         return running ? instance : null;
+    }
+
+    void setGeminiInspection(boolean enabled) {
+        handler.post(() -> {
+            if (instance != this || !running) return;
+            inspectingGemini = enabled;
+            applyDynamicServiceInfo();
+        });
     }
 
     public static boolean isAnyVolumeKeyActiveOrRecent(long windowMs) {
@@ -437,6 +448,10 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
             if (needOverlayScan) {
                 desiredFlags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             }
+            if (inspectingGemini) {
+                desiredFlags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                        | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+            }
 
             if (info.eventTypes != desiredEvents || info.flags != desiredFlags || info.notificationTimeout != 25L) {
                 info.eventTypes = desiredEvents;
@@ -450,6 +465,8 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
     @Override
     public boolean onUnbind(android.content.Intent intent) {
         running = false;
+        inspectingGemini = false;
+        voiceBubble.hide();
         if (instance == this) instance = null;
         museInspecting = false;
         cancelTrailingWindowScan();
@@ -469,6 +486,7 @@ public class VolumeKeyAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         running = false;
+        voiceBubble.hide();
         if (instance == this) instance = null;
         museInspecting = false;
         cancelTrailingWindowScan();

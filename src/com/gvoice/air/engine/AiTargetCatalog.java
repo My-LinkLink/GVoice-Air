@@ -66,7 +66,7 @@ public final class AiTargetCatalog {
                     "直接打开 Google Gemini App 对话/语音",
                     Arrays.asList(AssistantSetupHelper.PKG_GEMINI), false, true),
             new AiItem(Prefs.TARGET_GEMINI_LIVE, "Gemini Live", "Gemini Live",
-                    "通过无障碍打开 Live 对话。后台通话需要允许 Google 的 Gemini Live 通知",
+                    "优先从 Google 助理浮层打开 Live。后台通话需允许 Google 的 Gemini Live 通知",
                     Arrays.asList(AssistantSetupHelper.PKG_GEMINI), false, true),
             new AiItem(Prefs.TARGET_CHATGPT_VOICE, "ChatGPT 语音对话", "ChatGPT 语音",
                     "优先直达 ChatGPT Voice 模式（不可用时自动进主界面）",

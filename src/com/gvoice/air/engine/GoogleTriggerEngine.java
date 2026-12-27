@@ -24,6 +24,7 @@ import com.gvoice.air.core.MuseVoiceGuard.State;
 import com.gvoice.air.core.Prefs;
 import com.gvoice.air.core.RootBridge;
 import com.gvoice.air.core.ShizukuBridge;
+import com.gvoice.air.service.AppVoiceReturn;
 import com.gvoice.air.service.AppVoiceSession;
 import com.gvoice.air.service.VolumeKeyAccessibilityService;
 import java.lang.reflect.Method;
@@ -302,16 +303,51 @@ public final class GoogleTriggerEngine {
         StringBuilder trace = new StringBuilder();
         String name = item.shortName;
         String pkg = item.findInstalledPackage(ctx);
-        if (pkg.isEmpty()) return finishFail(source, name, "请先安装对应应用", trace, t0);
         if (!AppVoiceSession.canStart(ctx)) return finishFail(source, name, "请先解锁", trace, t0);
+        boolean gemini = Prefs.TARGET_GEMINI_LIVE.equals(item.id);
+        boolean share = gemini && Prefs.requestGeminiScreenShare(ctx)
+                && item.id.equals(Prefs.getInterceptReplaceTarget(ctx));
+        if (gemini && Looper.myLooper() != Looper.getMainLooper() && VolumeKeyAccessibilityService.isRunning()
+                && googleVoiceServiceSelected(ctx)) {
+            AppVoiceSession overlay = new AppVoiceSession(item.id);
+            AppVoiceSession.Result result = overlay.openGeminiOverlay(share, () ->
+                    tryVisSessionWithRetry(false, false, 2, trace)
+                            || (ShizukuBridge.isGranted() && tryVisSessionWithRetry(false, true, 1, trace)));
+            trace.append(share ? "共享 " : "语音 ").append(overlay.overlayStatus()).append("; ");
+            switch (result) {
+                case IN_CALL:
+                    return finishOk(source, name, "已进入 Gemini Live 浮层通话", trace, t0);
+                case SHARE_REQUESTED:
+                    return finishOk(source, name, "已请求共享，请在系统中确认", trace, t0);
+                case NO_OVERLAY:
+                    trace.append("未显示 Google 浮层，尝试应用入口; ");
+                    break;
+                case CANCELLED:
+                    return finishFail(source, name, "已离开 Google 浮层，取消转接", trace, t0);
+                case UNCONFIRMED:
+                    return finishFail(source, name, "已请求 Live，未检测到通话控件", trace, t0);
+                default:
+                    return finishFail(source, name, share ? "请在浮层中点「与 Live 功能共享屏幕」"
+                            : "请在浮层中点「打开 Gemini Live」", trace, t0);
+            }
+        }
+        if (pkg.isEmpty()) return finishFail(source, name, "请先安装对应应用", trace, t0);
         boolean rootReady = isRootActive(ctx);
-        if (!AppVoiceSession.canStart(ctx) || !launchActivityRobust(ctx, buildLaunchIntent(ctx, pkg), pkg,
+        AppVoiceReturn previous = gemini ? null : AppVoiceReturn.capture(ctx, item.id, trace);
+        Intent intent = buildLaunchIntent(ctx, pkg);
+        if (previous != null) intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        if (!AppVoiceSession.canStart(ctx) || !launchActivityRobust(ctx, intent, pkg,
                 fromBackground, rootReady, "应用主界面", trace)) {
             return finishFail(source, name, "未打开应用", trace, t0);
         }
         if (Looper.myLooper() != Looper.getMainLooper() && VolumeKeyAccessibilityService.isRunning()) {
-            switch (new AppVoiceSession(item.id).awaitCall()) {
+            AppVoiceSession session = new AppVoiceSession(item.id);
+            switch (session.awaitCall()) {
                 case IN_CALL:
+                    if (previous != null && session.startedHere() && previous.resumeAfterCall(trace)) {
+                        return finishOk(source, name, "通话已转后台", trace, t0);
+                    }
+                    if (share) return finishOk(source, name, "已进入通话，请从「＋」选择共享屏幕", trace, t0);
                     return finishOk(source, name, "已进入语音通话界面", trace, t0);
                 case CANCELLED:
                     return finishFail(source, name, "窗口已离开或请求已取消", trace, t0);
@@ -323,6 +359,16 @@ public final class GoogleTriggerEngine {
         }
         String button = Prefs.TARGET_CHATGPT_APP_VOICE.equals(item.id) ? "开始语音对话" : "打开 Gemini Live";
         return finishFail(source, name, "请在应用内手动点「" + button + "」", trace, t0);
+    }
+
+    private static boolean googleVoiceServiceSelected(Context ctx) {
+        try {
+            String name = Settings.Secure.getString(ctx.getContentResolver(), "voice_interaction_service");
+            ComponentName service = name == null ? null : ComponentName.unflattenFromString(name);
+            return service != null && AssistantSetupHelper.PKG_GOOGLE.equals(service.getPackageName());
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private static TriggerResult runChatGptVoice(Context ctx, AiTargetCatalog.AiItem item,
@@ -832,7 +878,9 @@ public final class GoogleTriggerEngine {
                                                              StringBuilder trace) {
         if (cn != null) {
             String comp = cn.flattenToString();
-            if (tryPrivilegedAmStart("am start --user 0 -n '" + comp + "' -f 0x10200000", rootReady, shizukuReady, trace)) {
+            String flags = intent != null && (intent.getFlags() & Intent.FLAG_ACTIVITY_NO_ANIMATION) != 0
+                    ? "0x10210000" : "0x10200000";
+            if (tryPrivilegedAmStart("am start --user 0 -n '" + comp + "' -f " + flags, rootReady, shizukuReady, trace)) {
                 return true;
             }
         }

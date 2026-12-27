@@ -1,9 +1,21 @@
 import com.gvoice.air.core.AppVoiceControls;
 import com.gvoice.air.core.AppVoiceControls.Action;
+import com.gvoice.air.core.AppVoiceControls.Panel;
 
 /** 无需 Android SDK，直接用 javac 编译本文件和 AppVoiceControls.java。 */
 public final class AppVoiceControlsTest {
     private static int checks;
+    private static final String GOOGLE = "com.google.android.googlequicksearchbox:id/";
+    private static final String ROOT = GOOGLE + "assistant_robin_floaty_root_container";
+    private static final String SHARE = GOOGLE + "assistant_robin_screen_share_live_chip";
+    private static final String LIVE = GOOGLE + "assistant_robin_input_voice_chat_button";
+
+    private static void overlay(Panel panel, Action expected, String... nodes) {
+        AppVoiceControls controls = new AppVoiceControls(false, panel);
+        for (int i = 0; i < nodes.length; i += 2) controls.observe(nodes[i], nodes[i + 1]);
+        if (controls.action() != expected) throw new AssertionError(panel + " " + java.util.Arrays.toString(nodes));
+        checks++;
+    }
 
     private static void check(boolean chatGpt, Action expected, String... labels) {
         AppVoiceControls controls = new AppVoiceControls(chatGpt);
@@ -39,6 +51,25 @@ public final class AppVoiceControlsTest {
         check(false, Action.WAIT, "结束", "关闭麦克风");
         check(true, Action.WAIT, null, "");
         check(false, Action.WAIT, null, "");
+        overlay(Panel.LIVE, Action.WAIT, null, ROOT, "添加附件", null, "麦克风", GOOGLE + "assistant_robin_mic_button");
+        overlay(Panel.LIVE, Action.START, null, ROOT, "添加附件", null, "麦克风", null,
+                "与 Live 功能共享屏幕", SHARE, "打开 Gemini Live", LIVE);
+        overlay(Panel.SHARE, Action.START, null, ROOT, "添加附件", null, "麦克风", null,
+                "与 Live 功能共享屏幕", SHARE, "打开 Gemini Live", LIVE);
+        overlay(Panel.SHARE, Action.START, null, ROOT, "Add attachments", null, "Share screen with Live", SHARE);
+        overlay(Panel.SHARE, Action.WAIT, null, ROOT, "添加附件", null, "打开 Gemini Live", LIVE);
+        overlay(Panel.LIVE, Action.WAIT, null, ROOT, "添加附件", null, "与 Live 功能共享屏幕", SHARE);
+        overlay(Panel.LIVE, Action.WAIT, "添加附件", null, "打开 Gemini Live", LIVE);
+        overlay(Panel.LIVE, Action.WAIT, null, ROOT, "添加附件", null, "打开 Gemini Live", SHARE);
+        overlay(Panel.SHARE, Action.WAIT, null, ROOT, "添加附件", null, "与 Live 功能共享屏幕", LIVE);
+        overlay(Panel.SHARE, Action.WAIT, null, ROOT, "添加附件", null, "共享屏幕", SHARE);
+        overlay(Panel.SHARE, Action.WAIT, null, ROOT, "添加附件", null, "与 Live 功能共享屏幕", null);
+        overlay(Panel.SHARE, Action.WAIT, null, ROOT, "添加附件", null, "与 Live 功能共享屏幕", SHARE,
+                "与 Live 功能共享屏幕", SHARE);
+        overlay(Panel.LIVE, Action.IN_CALL, null, GOOGLE + "assistant_lr_floaty_live_content_wrapper",
+                "麦克风", null, "结束 Live 模式", null);
+        overlay(Panel.SHARE, Action.WAIT, null, ROOT, "添加附件", null, "整个屏幕", null, "立即开始", SHARE);
+        overlay(Panel.APP, Action.WAIT, null, ROOT, "添加附件", null, "与 Live 功能共享屏幕", SHARE);
         System.out.println("AppVoiceControls: " + checks + " passed");
     }
 }
